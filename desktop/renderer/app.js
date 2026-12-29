@@ -1,8 +1,7 @@
-/* AgentBridge desktop renderer */
+/* AgentBridge desktop renderer: minimal session switcher */
 const api = window.bridge;
 const $ = (sel) => document.querySelector(sel);
-const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-const canAnimate = !!window.gsap && !reduceMotion;
+const canAnimate = !!window.gsap && !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 const state = {
   agents: [],
@@ -12,10 +11,7 @@ const state = {
   selectedPath: null,
   preview: null,
   previewLoading: false,
-  cwdInput: null,
-  switching: false,
-  result: null,
-  error: null,
+  modal: null, // { target, cwd, switching, result, error }
 };
 
 const esc = (s) =>
@@ -26,23 +22,31 @@ const esc = (s) =>
     .replaceAll('"', "&quot;");
 
 const agentOf = (id) => state.agents.find((a) => a.id === id) || { id, label: id, short: id };
-const agentLetter = (id) => (id === "claude" ? "C" : id === "codex" ? "X" : id.slice(0, 1).toUpperCase());
 
-function fmtTime(iso) {
+function fmtDate(iso) {
   if (!iso) return "";
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "";
   const pad = (n) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
-function fmtSize(n) {
-  if (n < 1024) return `${n}B`;
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)}KB`;
-  return `${(n / 1024 / 1024).toFixed(1)}MB`;
+function shortPath(p) {
+  if (!p) return "";
+  const parts = p.split(/[\\/]/).filter(Boolean);
+  return parts.length > 2 ? `…/${parts.slice(-2).join("/")}` : p;
 }
 
-function visibleSessions() {
+function selectedSession() {
+  return state.sessions.find((s) => s.path === state.selectedPath);
+}
+
+function targetsFor(source) {
+  return state.agents.filter((a) => a.id !== source.format);
+}
+
+/* ---------- sidebar ---------- */
+function filteredSessions() {
   const q = state.query.trim().toLowerCase();
   return state.sessions.filter((s) => {
     if (state.filter !== "all" && s.format !== state.filter) return false;
@@ -50,216 +54,181 @@ function visibleSessions() {
     return (
       (s.title || "").toLowerCase().includes(q) ||
       s.sessionId.toLowerCase().includes(q) ||
-      (s.cwd || "").toLowerCase().includes(q) ||
-      s.format.includes(q)
+      (s.cwd || "").toLowerCase().includes(q)
     );
   });
 }
 
-/* ---------- sidebar ---------- */
-function renderFilters() {
-  const counts = { all: state.sessions.length, claude: 0, codex: 0 };
+function renderTabs() {
+  const counts = { all: state.sessions.length };
   for (const s of state.sessions) counts[s.format] = (counts[s.format] || 0) + 1;
   const items = [{ id: "all", label: "All" }, ...state.agents.map((a) => ({ id: a.id, label: a.short }))];
-  $("#filters").innerHTML = items
+  $("#tabs").innerHTML = items
     .map(
       (it) =>
-        `<button class="chip ${state.filter === it.id ? "active" : ""}" data-filter="${it.id}">${esc(it.label)} <span class="n">${counts[it.id] ?? 0}</span></button>`,
+        `<button class="tab ${state.filter === it.id ? "active" : ""}" data-filter="${it.id}">${esc(it.label)} <span class="n">${counts[it.id] ?? 0}</span></button>`,
     )
     .join("");
 }
 
-function renderList(animate) {
-  const list = visibleSessions();
+function renderList() {
+  const list = filteredSessions();
   const el = $("#session-list");
   if (list.length === 0) {
-    el.innerHTML = `<div class="list-empty">No sessions match. Try another filter or clear the search.</div>`;
+    el.innerHTML = `<div class="list-empty">${state.sessions.length ? "No matching sessions" : "No sessions found"}</div>`;
     return;
   }
   el.innerHTML = list
-    .map(
-      (s) => `
-    <button class="session ${state.selectedPath === s.path ? "active" : ""}" data-path="${esc(s.path)}">
-      <span class="agent-tag ${s.format}">${agentLetter(s.format)}</span>
-      <span class="session-main">
+    .map((s) => {
+      const a = agentOf(s.format);
+      return `
+      <button class="session ${state.selectedPath === s.path ? "active" : ""}" data-path="${esc(s.path)}">
         <span class="session-title">${esc(s.title || "(no title)")}</span>
         <span class="session-meta">
-          <span>${esc(s.sessionId.slice(0, 8))}</span>
-          <span class="path">${esc((s.cwd || "").replace(/^.*?(?=[^/\\]+[/\\][^/\\]+$)/, "…"))}</span>
+          <span class="agent ${s.format}">${esc(a.short)}</span>
+          <span class="sep">/</span>
+          <span>${esc(fmtDate(s.mtime))}</span>
+          <span class="sep">/</span>
+          <span class="path">${esc(shortPath(s.cwd))}</span>
         </span>
-      </span>
-      <span class="session-size">${fmtSize(s.size)}</span>
-    </button>`,
-    )
-    .join("");
-  if (animate && canAnimate) {
-    window.gsap.fromTo(
-      el.querySelectorAll(".session"),
-      { opacity: 0, y: 8 },
-      { opacity: 1, y: 0, duration: 0.32, ease: "power2.out", stagger: 0.018, clearProps: "all" },
-    );
-  }
-}
-
-$("#filters").addEventListener("click", (e) => {
-  const btn = e.target.closest("[data-filter]");
-  if (!btn) return;
-  state.filter = btn.dataset.filter;
-  renderFilters();
-  renderList(true);
-});
-
-$("#search").addEventListener("input", (e) => {
-  state.query = e.target.value;
-  renderList(false);
-});
-
-$("#session-list").addEventListener("click", (e) => {
-  const btn = e.target.closest("[data-path]");
-  if (!btn) return;
-  chooseSession(btn.dataset.path);
-});
-
-$("#refresh").addEventListener("click", async () => {
-  await loadSessions();
-  showToast(`${state.sessions.length} sessions found`);
-});
-
-/* ---------- stage ---------- */
-function emptyStateHtml() {
-  return `
-    <div class="empty-state">
-      <div class="empty-mark"><i class="ph ph-arrows-left-right"></i></div>
-      <h2>Pick a session to hand off</h2>
-      <p>Reads Claude Code and Codex histories on this machine. Choose a session on the left, preview it, then switch it to the other agent. Nothing leaves your computer.</p>
-    </div>`;
-}
-
-function skeletonHtml() {
-  return `<div class="detail"><div class="detail-main">
-    <div class="detail-head">
-      <div class="sk-line" style="width: 120px"></div>
-      <div class="sk-line" style="width: 60%; height: 22px"></div>
-      <div class="sk-line" style="width: 40%"></div>
-    </div>
-    <div class="skeleton">
-      <div class="sk-line" style="width: 92%"></div>
-      <div class="sk-line" style="width: 74%"></div>
-      <div class="sk-line" style="width: 85%"></div>
-      <div class="sk-line" style="width: 55%"></div>
-      <div class="sk-line" style="width: 80%"></div>
-    </div>
-  </div><div class="handoff"></div></div>`;
-}
-
-function renderPreviewHtml(p) {
-  if (!p) return "";
-  const msgs = p.events
-    .map((ev) => {
-      if (ev.kind === "tool_call") {
-        return `<div class="tool-row"><i class="ph ph-wrench"></i>${esc(ev.toolName)}</div>`;
-      }
-      const role = ev.role === "user" ? "user" : "assistant";
-      return `<div class="msg ${role}">
-        <div class="msg-role">${role === "user" ? "user" : "assistant"}</div>
-        <div class="msg-body">${esc(ev.text)}</div>
-      </div>`;
+      </button>`;
     })
     .join("");
-  const note =
-    p.events.length < p.totalEvents
-      ? `Showing the last ${p.events.length} of ${p.totalEvents} events`
-      : `${p.totalEvents} events`;
-  return `<div class="preview-wrap">
-      <div class="preview-note">${esc(note)}</div>
-      ${msgs || `<div class="list-empty">No renderable messages in this session.</div>`}
+}
+
+/* ---------- main ---------- */
+function renderTopbar() {
+  const s = selectedSession();
+  const bar = $("#topbar");
+  if (!s || !state.preview) {
+    bar.innerHTML = `<div class="topbar-left"></div><div class="topbar-actions"></div>`;
+    return;
+  }
+  const target = targetsFor(s)[0];
+  const title = state.preview.title || s.title || "(no title)";
+  bar.innerHTML = `
+    <div class="topbar-left">
+      <span class="topbar-title">${esc(title)}</span>
+      <span class="topbar-id">${esc(s.sessionId.slice(0, 8))}</span>
+    </div>
+    <div class="topbar-actions">
+      ${
+        target
+          ? `<button class="btn-primary" id="switch-btn"><i class="ph ph-arrows-left-right"></i>Switch to ${esc(target.short)}</button>`
+          : ""
+      }
     </div>`;
 }
 
-function renderStage() {
-  const stage = $("#stage");
-  if (!state.selectedPath) {
-    stage.innerHTML = emptyStateHtml();
+function renderContent() {
+  const el = $("#content");
+  const s = selectedSession();
+  if (!s) {
+    el.innerHTML = `
+      <div class="empty">
+        <div class="empty-icon"><i class="ph ph-arrows-left-right"></i></div>
+        <h2>Select a session</h2>
+        <p>Pick a Claude Code or Codex conversation from the sidebar to preview it and switch it to the other agent.</p>
+      </div>`;
     return;
   }
   if (state.previewLoading || !state.preview) {
-    stage.innerHTML = skeletonHtml();
+    el.innerHTML = `<div class="skeleton">
+      <div class="sk" style="width: 34%"></div>
+      <div class="sk" style="width: 62%; height: 44px; margin-left: auto; border-radius: 18px"></div>
+      <div class="sk" style="width: 92%"></div>
+      <div class="sk" style="width: 84%"></div>
+      <div class="sk" style="width: 58%"></div>
+    </div>`;
     return;
   }
-  const s = state.sessions.find((x) => x.path === state.selectedPath);
   const p = state.preview;
-  const sourceLabel = agentOf(s.format).label;
-  const targets = state.agents.filter((a) => a.id !== s.format);
-  const target = targets[0];
-  const cwdValue = state.cwdInput ?? p.cwd ?? s.cwd ?? "";
   const counts = p.counts || {};
-  const countChips = [
-    ["messages", counts.message],
-    ["tool calls", counts.tool_call],
-    ["tool results", counts.tool_result],
-    ["compaction", counts.compaction],
+  const metaParts = [
+    p.cwd ? `<span><i class="ph ph-folder"></i><span class="mono">${esc(p.cwd)}</span></span>` : "",
+    p.model ? `<span><i class="ph ph-sparkle"></i>${esc(p.model)}</span>` : "",
+    p.startedAt ? `<span><i class="ph ph-clock"></i>${esc(fmtDate(p.startedAt))}</span>` : "",
+    counts.message ? `<span>${counts.message} messages</span>` : "",
+    counts.tool_call ? `<span>${counts.tool_call} tool calls</span>` : "",
   ]
-    .filter(([, n]) => n)
-    .map(([k, n]) => `<span class="stat-chip"><b>${n}</b> ${k}</span>`)
+    .filter(Boolean)
     .join("");
 
-  const head = `
-    <div class="detail-head">
-      <div class="detail-kicker">
-        <span class="kicker-badge ${s.format}"><i class="ph ph-cpu"></i>${esc(sourceLabel)}</span>
-      </div>
-      <h1>${esc(p.title || s.title || "(no title)")}</h1>
-      <div class="meta-row">
-        <span class="m"><i class="ph ph-fingerprint"></i><span>${esc(s.sessionId)}</span></span>
-        <span class="m"><i class="ph ph-folder"></i><span>${esc(p.cwd || s.cwd || "unknown folder")}</span></span>
-        <span class="m"><i class="ph ph-clock"></i><span>${esc(fmtTime(p.startedAt || s.mtime))}</span></span>
-        ${p.model ? `<span class="m"><i class="ph ph-sparkle"></i><span>${esc(p.model)}</span></span>` : ""}
-      </div>
-      ${countChips ? `<div class="stat-chips">${countChips}</div>` : ""}
-    </div>`;
+  const body = p.events
+    .map((ev) => {
+      if (ev.kind === "tool_call") {
+        return `<div class="tool-line"><i class="ph ph-wrench"></i><span class="mono">${esc(ev.toolName)}</span></div>`;
+      }
+      const cls = ev.role === "user" ? "user" : "assistant";
+      return `<div class="msg ${cls}"><div class="bubble">${esc(ev.text)}</div></div>`;
+    })
+    .join("");
 
-  const switchButton = state.switching
-    ? `<button class="primary-btn" disabled><i class="ph ph-circle-notch spin"></i>Switching...</button>`
-    : `<button class="primary-btn" id="do-switch" data-target="${target.id}">
-         <i class="ph ph-arrows-left-right"></i>Switch to ${esc(target.label)}
-       </button>`;
+  el.innerHTML = `<div class="chat">
+    <div class="chat-meta">${metaParts}</div>
+    ${body || `<div class="list-empty">No messages to preview</div>`}
+  </div>`;
+  el.scrollTop = el.scrollHeight;
+}
 
-  let resultHtml = "";
-  if (state.error) {
-    resultHtml = `<div class="result fail">
-      <div class="result-head"><i class="ph ph-warning-circle"></i>Switch failed</div>
-      <div class="kv"><div class="v"><code>${esc(state.error)}</code></div></div>
-    </div>`;
-  } else if (state.result) {
-    const r = state.result;
-    const targetInfo = agentOf(r.target);
-    const regLines = [];
-    if (r.target === "codex") {
-      regLines.push(
-        r.codexIndexed === "indexed"
-          ? "Codex index updated, restart the Codex app if it is open"
+/* ---------- modal ---------- */
+function openSwitchModal() {
+  const s = selectedSession();
+  const target = s && targetsFor(s)[0];
+  if (!s || !target) return;
+  state.modal = {
+    target,
+    cwd: state.preview?.cwd || s.cwd || "",
+    switching: false,
+    result: null,
+    error: null,
+  };
+  renderModal(true);
+}
+
+function closeModal() {
+  if (state.modal?.switching) return;
+  state.modal = null;
+  $("#modal-backdrop").hidden = true;
+  $("#modal").innerHTML = "";
+}
+
+function renderModal(animate) {
+  const m = state.modal;
+  if (!m) return;
+  const s = selectedSession();
+  const from = agentOf(s.format);
+  const to = agentOf(m.target.id);
+  const backdrop = $("#modal-backdrop");
+  const modal = $("#modal");
+  let html = "";
+
+  if (m.result) {
+    const r = m.result;
+    const reg =
+      r.target === "codex"
+        ? r.codexIndexed === "indexed"
+          ? "Registered in the Codex index. Restart the Codex app if it is open."
           : r.codexIndexed === "no-codex-binary"
-            ? "Codex app not found, index registration skipped"
-            : "Codex index update failed, open the Codex app once to rescan",
-      );
-    }
-    if (r.target === "claude") {
-      regLines.push(
-        r.claudeDesktopRecord
-          ? "Claude desktop registered, restart the Claude app to see it"
-          : "Claude desktop not found, CLI resume only",
-      );
-    }
+            ? "Codex app not found, index registration was skipped."
+            : "Codex index update failed. Open the Codex app once to rescan."
+        : r.claudeDesktopRecord
+          ? "Registered in the Claude desktop app. Restart it to see the session."
+          : "Claude desktop app not found. You can resume it from the terminal.";
     const losses = Object.entries(r.dropped || {});
     const lossHtml = losses.length
       ? `<div class="loss-title">Not carried over</div>
          <div class="loss-list">${losses
            .map(([k, n]) => `<span class="loss-chip">${esc(k)} <b>${n}</b></span>`)
            .join("")}</div>`
-      : `<div class="loss-title">Not carried over</div><div class="loss-list"><span class="loss-chip">nothing</span></div>`;
+      : `<div class="loss-title">Not carried over</div><div class="loss-none">Nothing was dropped.</div>`;
 
-    resultHtml = `<div class="result" id="result-card">
-      <div class="result-head"><i class="ph ph-check-circle"></i>Switched to ${esc(targetInfo.label)}</div>
+    html = `
+      <div class="modal-head">
+        <h2>Session switched</h2>
+        <button class="icon-btn" data-modal-close aria-label="Close"><i class="ph ph-x"></i></button>
+      </div>
+      <div class="result-status"><i class="ph ph-check-circle"></i>Now a ${esc(to.label)} session</div>
       <div class="kv">
         <div class="k">New session id</div>
         <div class="v"><code>${esc(r.canonicalId)}</code>
@@ -271,131 +240,183 @@ function renderStage() {
           <button class="copy-btn" data-copy="${esc(r.resumeCommand)}" title="Copy"><i class="ph ph-copy"></i></button></div>
       </div>
       <div class="kv">
-        <div class="k">Native file</div>
+        <div class="k">Session file</div>
         <div class="v"><code>${esc(r.targetPath)}</code>
           <button class="copy-btn" data-copy="${esc(r.targetPath)}" title="Copy"><i class="ph ph-copy"></i></button></div>
       </div>
-      <div class="resume-note">${regLines.map(esc).join("<br>")}</div>
+      <div class="reg-line">${esc(reg)}</div>
       ${lossHtml}
-      <div class="result-actions">
-        <button class="ghost-btn" data-reveal="${esc(r.targetPath)}"><i class="ph ph-folder-open"></i>Reveal file</button>
+      <div class="modal-actions">
+        <button class="btn-ghost" data-reveal="${esc(r.targetPath)}"><i class="ph ph-folder-open"></i>Show file</button>
+        <button class="btn-primary" data-modal-close>Done</button>
+      </div>`;
+  } else {
+    const statusHtml = m.error
+      ? `<div class="result-status fail"><i class="ph ph-warning-circle"></i>${esc(m.error)}</div>`
+      : "";
+    const confirmBtn = m.switching
+      ? `<button class="btn-primary" disabled><i class="ph ph-circle-notch spin"></i>Switching...</button>`
+      : m.error
+        ? `<button class="btn-primary" data-confirm-switch><i class="ph ph-arrow-clockwise"></i>Try again</button>`
+        : `<button class="btn-primary" data-confirm-switch><i class="ph ph-arrows-left-right"></i>Switch to ${esc(to.label)}</button>`;
+    html = `
+      <div class="modal-head">
+        <h2>Switch session</h2>
+        <button class="icon-btn" data-modal-close aria-label="Close"><i class="ph ph-x"></i></button>
       </div>
-    </div>`;
-  }
-
-  const handoff = `
-    <div class="handoff">
-      <h3><i class="ph ph-plugs-connected"></i>Hand off</h3>
-      <div class="flow">
-        <div class="flow-node from"><div class="lbl">From</div><div class="val">${esc(agentOf(s.format).short)}</div></div>
-        <i class="ph ph-arrow-right flow-arrow"></i>
-        <div class="flow-node to"><div class="lbl">To</div><div class="val">${esc(target.short)}</div></div>
+      ${statusHtml}
+      <div class="switch-row">
+        <div class="agent-pill from ${from.id}">
+          <span class="dot"></span>
+          <span class="txt"><div class="lbl">From</div><div class="val">${esc(from.label)}</div></span>
+        </div>
+        <i class="ph ph-arrow-right"></i>
+        <div class="agent-pill to ${to.id}">
+          <span class="dot"></span>
+          <span class="txt"><div class="lbl">To</div><div class="val">${esc(to.label)}</div></span>
+        </div>
       </div>
       <div class="field">
-        <label for="cwd">Working directory</label>
-        <input id="cwd" type="text" value="${esc(cwdValue)}" spellcheck="false" autocomplete="off" />
+        <label for="modal-cwd">Working directory</label>
+        <input id="modal-cwd" type="text" value="${esc(m.cwd)}" spellcheck="false" autocomplete="off" />
         <div class="help">The new session is created for this folder.</div>
       </div>
-      ${switchButton}
-      <div class="hint"><i class="ph ph-info"></i><span>Creates a new session with a new id. The original is never modified.</span></div>
-      ${resultHtml}
-    </div>`;
+      <div class="modal-actions">
+        <button class="btn-ghost" data-modal-close ${m.switching ? "disabled" : ""}>Cancel</button>
+        ${confirmBtn}
+      </div>
+      <div class="note"><i class="ph ph-info"></i><span>A new session with a new id is created. The original session is never modified.</span></div>`;
+  }
 
-  stage.innerHTML = `<div class="detail">
-    <div class="detail-main">${head}${renderPreviewHtml(p)}</div>
-    ${handoff}
-  </div>`;
+  modal.innerHTML = html;
+  backdrop.hidden = false;
 
-  const cwdInput = $("#cwd");
+  const cwdInput = $("#modal-cwd");
   if (cwdInput) {
     cwdInput.addEventListener("input", (e) => {
-      state.cwdInput = e.target.value;
+      if (state.modal) state.modal.cwd = e.target.value;
     });
+    if (!m.switching && !m.result && !m.error) cwdInput.focus();
   }
-  if (canAnimate) {
-    window.gsap.fromTo(
-      stage.querySelectorAll(".detail-head, .handoff"),
-      { opacity: 0, y: 10 },
-      { opacity: 1, y: 0, duration: 0.3, ease: "power2.out", stagger: 0.04, clearProps: "all" },
-    );
-    if (state.result && $("#result-card")) {
+
+  if (animate && canAnimate) {
+    window.gsap.fromTo(modal, { opacity: 0, y: 10, scale: 0.98 }, { opacity: 1, y: 0, scale: 1, duration: 0.2, ease: "power2.out", clearProps: "all" });
+    if (m.result) {
       window.gsap.fromTo(
-        "#result-card",
-        { opacity: 0, y: 14, scale: 0.985 },
-        { opacity: 1, y: 0, scale: 1, duration: 0.4, ease: "power3.out", clearProps: "all" },
+        modal.querySelectorAll(".kv, .result-status, .loss-title, .loss-list"),
+        { opacity: 0, y: 6 },
+        { opacity: 1, y: 0, duration: 0.25, ease: "power2.out", stagger: 0.03, clearProps: "all" },
       );
     }
   }
 }
 
-$("#stage").addEventListener("click", async (e) => {
-  const copyBtn = e.target.closest("[data-copy]");
+async function confirmSwitch() {
+  const m = state.modal;
+  const s = selectedSession();
+  if (!m || !s || m.switching) return;
+  m.switching = true;
+  m.error = null;
+  renderModal(false);
+  try {
+    const cwd = (m.cwd || "").trim() || undefined;
+    m.result = await api.switchSession(s.path, m.target.id, cwd);
+    state.sessions = await api.listSessions();
+    renderTabs();
+    renderList();
+  } catch (err) {
+    m.error = err?.message || String(err);
+  } finally {
+    m.switching = false;
+    renderModal(true);
+  }
+}
+
+/* ---------- events ---------- */
+document.addEventListener("click", async (e) => {
+  const t = e.target;
+
+  if (t.id === "modal-backdrop") {
+    closeModal();
+    return;
+  }
+  if (t.closest("[data-modal-close]")) {
+    closeModal();
+    return;
+  }
+  if (t.closest("[data-confirm-switch]")) {
+    await confirmSwitch();
+    return;
+  }
+  const copyBtn = t.closest("[data-copy]");
   if (copyBtn) {
     await navigator.clipboard.writeText(copyBtn.dataset.copy);
     showToast("Copied");
     return;
   }
-  const revealBtn = e.target.closest("[data-reveal]");
+  const revealBtn = t.closest("[data-reveal]");
   if (revealBtn) {
     api.reveal(revealBtn.dataset.reveal);
     return;
   }
-  const sw = e.target.closest("#do-switch");
-  if (sw) {
-    await doSwitch(sw.dataset.target);
+  if (t.closest("#switch-btn")) {
+    openSwitchModal();
+    return;
+  }
+  const tab = t.closest("[data-filter]");
+  if (tab) {
+    state.filter = tab.dataset.filter;
+    renderTabs();
+    renderList();
+    return;
+  }
+  const sessionBtn = t.closest("[data-path]");
+  if (sessionBtn) {
+    chooseSession(sessionBtn.dataset.path);
   }
 });
 
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && state.modal) closeModal();
+});
+
+$("#search").addEventListener("input", (e) => {
+  state.query = e.target.value;
+  renderList();
+});
+
+$("#refresh").addEventListener("click", async () => {
+  await loadSessions();
+  showToast("Sessions refreshed");
+});
+
 async function chooseSession(path) {
+  if (state.selectedPath === path) return;
   state.selectedPath = path;
   state.preview = null;
   state.previewLoading = true;
-  state.result = null;
-  state.error = null;
-  state.cwdInput = null;
-  renderList(false);
-  renderStage();
-  const s = state.sessions.find((x) => x.path === path);
+  renderList();
+  renderTopbar();
+  renderContent();
+  const s = selectedSession();
   try {
     state.preview = await api.preview(s.path, s.format);
   } catch (err) {
-    state.error = err?.message || String(err);
-    state.preview = { events: [], counts: {}, totalEvents: 0 };
+    state.preview = { events: [], counts: {}, totalEvents: 0, title: "Failed to preview", cwd: s.cwd };
+    showToast(err?.message || "Failed to preview session");
   }
   state.previewLoading = false;
-  renderStage();
+  renderTopbar();
+  renderContent();
 }
 
-async function doSwitch(target) {
-  const s = state.sessions.find((x) => x.path === state.selectedPath);
-  if (!s || state.switching) return;
-  state.switching = true;
-  state.result = null;
-  state.error = null;
-  renderStage();
-  try {
-    const cwd = (state.cwdInput ?? state.preview?.cwd ?? s.cwd ?? "").trim() || undefined;
-    state.result = await api.switchSession(s.path, target, cwd);
-    // refresh list so the new session appears
-    state.sessions = await api.listSessions();
-    renderFilters();
-    renderList(false);
-  } catch (err) {
-    state.error = err?.message || String(err);
-  } finally {
-    state.switching = false;
-    renderStage();
-  }
-}
-
-/* ---------- misc ---------- */
 let toastTimer;
 function showToast(text) {
   const el = $("#toast");
   el.textContent = text;
   el.classList.add("show");
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el.classList.remove("show"), 1600);
+  toastTimer = setTimeout(() => el.classList.remove("show"), 1500);
 }
 
 async function loadSessions() {
@@ -405,23 +426,19 @@ async function loadSessions() {
     state.sessions = [];
     showToast(`Failed to load sessions: ${err?.message || err}`);
   }
-  renderFilters();
-  renderList(false);
+  if (state.selectedPath && !state.sessions.some((s) => s.path === state.selectedPath)) {
+    state.selectedPath = null;
+    state.preview = null;
+  }
+  renderTabs();
+  renderList();
+  renderTopbar();
+  renderContent();
 }
 
 async function boot() {
   state.agents = await api.agents();
   await loadSessions();
-  renderStage();
-  renderList(true);
-  $("#foot-text").textContent = `${state.agents.map((a) => a.label).join(" and ")}, more agents soon`;
-  if (canAnimate) {
-    window.gsap.fromTo(
-      ".search-box, .filters",
-      { opacity: 0, y: -6 },
-      { opacity: 1, y: 0, duration: 0.3, ease: "power2.out", stagger: 0.05, clearProps: "all" },
-    );
-  }
 }
 
 boot();

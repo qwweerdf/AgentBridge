@@ -15,7 +15,7 @@ function createWindow() {
     minHeight: 680,
     backgroundColor: "#07080b",
     title: "AgentBridge",
-    titleBarStyle: process.platform === "darwin" ? "hiddenInset" : "hidden",
+    titleBarStyle: process.platform === "darwin" ? "hiddenInset" : "default",
     trafficLightPosition: { x: 18, y: 18 },
     webPreferences: {
       preload: path.join(__dirname, "preload.cjs"),
@@ -42,8 +42,13 @@ function createWindow() {
           }
           if (process.env.BRIDGE_SHOT_SWITCH) {
             await win.webContents.executeJavaScript(
-              `document.querySelector('#do-switch')?.click(); new Promise(r => setTimeout(r, 3500));`,
+              `document.querySelector('#switch-btn')?.click(); new Promise(r => setTimeout(r, 900));`,
             );
+            if (process.env.BRIDGE_SHOT_SWITCH === "confirm") {
+              await win.webContents.executeJavaScript(
+                `document.querySelector('[data-confirm-switch]')?.click(); new Promise(r => setTimeout(r, 3500));`,
+              );
+            }
           }
           const img = await win.webContents.capturePage();
           fs.writeFileSync(process.env.BRIDGE_SHOT, img.toPNG());

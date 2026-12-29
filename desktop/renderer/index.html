@@ -9,39 +9,33 @@
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
-  <div class="bg-grid" aria-hidden="true"></div>
-  <div class="bg-glow" aria-hidden="true"></div>
-
-  <header class="titlebar">
-    <div class="brand">
-      <span class="brand-mark"><i class="ph ph-arrows-left-right"></i></span>
-      <span class="brand-name">bridge</span>
-      <span class="brand-sub">AGENTBRIDGE</span>
-    </div>
-    <div class="titlebar-actions no-drag">
-      <span class="pill-local"><i class="ph ph-shield-check"></i> LOCAL ONLY</span>
-      <button id="refresh" class="icon-btn" title="Refresh sessions" aria-label="Refresh sessions">
-        <i class="ph ph-arrow-clockwise"></i>
-      </button>
-    </div>
-  </header>
-
-  <main class="layout">
+  <div class="app">
     <aside class="sidebar">
+      <div class="side-head">
+        <span class="logo"><i class="ph ph-arrows-left-right"></i></span>
+        <span class="app-name">AgentBridge</span>
+        <button id="refresh" class="icon-btn" title="Refresh" aria-label="Refresh sessions">
+          <i class="ph ph-arrow-clockwise"></i>
+        </button>
+      </div>
       <div class="search-box">
         <i class="ph ph-magnifying-glass"></i>
-        <input id="search" type="text" placeholder="Search title, id, folder" autocomplete="off" spellcheck="false" />
+        <input id="search" type="text" placeholder="Search sessions" autocomplete="off" spellcheck="false" />
       </div>
-      <div class="filters" id="filters"></div>
+      <div class="tabs" id="tabs"></div>
       <div class="session-list" id="session-list"></div>
-      <div class="sidebar-foot">
-        <i class="ph ph-plug"></i>
-        <span id="foot-text">Claude Code and Codex, more agents soon</span>
-      </div>
+      <div class="side-foot">Local only, your sessions stay on this machine</div>
     </aside>
 
-    <section class="stage" id="stage"></section>
-  </main>
+    <main class="main">
+      <header class="topbar" id="topbar"></header>
+      <div class="content" id="content"></div>
+    </main>
+  </div>
+
+  <div class="modal-backdrop" id="modal-backdrop" hidden>
+    <div class="modal" id="modal" role="dialog" aria-modal="true"></div>
+  </div>
 
   <div id="toast" class="toast" role="status"></div>
 
