@@ -2,6 +2,109 @@
 const api = window.bridge;
 const $ = (sel) => document.querySelector(sel);
 const canAnimate = !!window.gsap && !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+if (api.platform === "darwin") document.body.classList.add("darwin");
+
+function mdHtml(text) {
+  if (window.marked && window.DOMPurify) {
+    try {
+      return window.DOMPurify.sanitize(window.marked.parse(text, { gfm: true, breaks: true }));
+    } catch {
+      // fall through to plain text
+    }
+  }
+  return `<p>${esc(text)}</p>`;
+}
+
+function fmtDuration(ms) {
+  if (ms < 1000) return "<1s";
+  if (ms < 60000) return `${Math.round(ms / 1000)}s`;
+  const m = Math.floor(ms / 60000);
+  const s = Math.round((ms % 60000) / 1000);
+  return `${m}m ${s}s`;
+}
+
+/** Group consecutive tool_call / tool_result events into collapsible "Worked for Xs" blocks. */
+function buildBlocks(events) {
+  const blocks = [];
+  let work = null;
+  for (const ev of events) {
+    if (ev.kind === "tool_call" || ev.kind === "tool_result") {
+      if (!work) {
+        work = { type: "work", items: [], startTs: ev.ts, endTs: ev.ts };
+        blocks.push(work);
+      }
+      if (ev.kind === "tool_call") {
+        work.items.push({ name: ev.toolName || "tool", hasResult: false, isError: false });
+      } else {
+        const last = [...work.items].reverse().find((it) => !it.hasResult);
+        if (last) {
+          last.hasResult = true;
+          last.isError = !!ev.isError;
+        }
+      }
+      if (ev.ts) work.endTs = ev.ts;
+    } else if (ev.kind === "message") {
+      work = null;
+      blocks.push({
+        type: "message",
+        role: ev.role === "user" ? "user" : "assistant",
+        text: ev.text || "",
+        ts: ev.ts,
+      });
+    }
+  }
+  return blocks;
+}
+
+function renderWorkBlock(b) {
+  const n = b.items.length;
+  const start = b.startTs ? Date.parse(b.startTs) : NaN;
+  const end = b.endTs ? Date.parse(b.endTs) : NaN;
+  const hasDur = Number.isFinite(start) && Number.isFinite(end) && end >= start;
+  const label = hasDur ? `Worked for ${fmtDuration(end - start)}` : `Ran ${n} tool${n === 1 ? "" : "s"}`;
+  const count = hasDur ? `${n} tool${n === 1 ? "" : "s"}` : "";
+  const items = b.items
+    .map(
+      (it) =>
+        `<div class="work-item"><i class="ph ph-wrench"></i><span class="mono">${esc(it.name)}</span>${
+          it.isError ? `<span class="err">failed</span>` : ""
+        }</div>`,
+    )
+    .join("");
+  return `<div class="work">
+    <button class="work-head"><i class="ph ph-caret-right chev"></i><span>${esc(label)}</span>${
+      count ? `<span class="count">${esc(count)}</span>` : ""
+    }</button>
+    <div class="work-body">${items}</div>
+  </div>`;
+}
+
+function renderBlock(b) {
+  if (b.type === "work") return renderWorkBlock(b);
+  if (b.role === "user") {
+    return `<div class="msg user"><div class="bubble">${esc(b.text)}</div></div>`;
+  }
+  return `<div class="msg assistant"><div class="md clamped">${mdHtml(b.text)}</div></div>`;
+}
+
+/** Add a Show more toggle to assistant messages that are actually cut off by the clamp. */
+function setupClamps(root) {
+  root.querySelectorAll(".md.clamped").forEach((md) => {
+    if (md.scrollHeight <= md.clientHeight + 4) {
+      md.classList.remove("clamped");
+      return;
+    }
+    const btn = document.createElement("button");
+    btn.className = "show-more";
+    btn.innerHTML = `Show more <i class="ph ph-caret-down"></i>`;
+    btn.addEventListener("click", () => {
+      const open = md.classList.toggle("clamped") === false;
+      btn.classList.toggle("open", open);
+      btn.innerHTML = open ? `Show less <i class="ph ph-caret-down"></i>` : `Show more <i class="ph ph-caret-down"></i>`;
+    });
+    md.after(btn);
+  });
+}
 
 const state = {
   agents: [],
@@ -154,20 +257,14 @@ function renderContent() {
     .filter(Boolean)
     .join("");
 
-  const body = p.events
-    .map((ev) => {
-      if (ev.kind === "tool_call") {
-        return `<div class="tool-line"><i class="ph ph-wrench"></i><span class="mono">${esc(ev.toolName)}</span></div>`;
-      }
-      const cls = ev.role === "user" ? "user" : "assistant";
-      return `<div class="msg ${cls}"><div class="bubble">${esc(ev.text)}</div></div>`;
-    })
-    .join("");
+  const blocks = buildBlocks(p.events);
+  const body = blocks.map(renderBlock).join("");
 
   el.innerHTML = `<div class="chat">
     <div class="chat-meta">${metaParts}</div>
     ${body || `<div class="list-empty">No messages to preview</div>`}
   </div>`;
+  setupClamps(el);
   el.scrollTop = el.scrollHeight;
 }
 
@@ -361,6 +458,11 @@ document.addEventListener("click", async (e) => {
   }
   if (t.closest("#switch-btn")) {
     openSwitchModal();
+    return;
+  }
+  const workHead = t.closest(".work-head");
+  if (workHead) {
+    workHead.closest(".work").classList.toggle("open");
     return;
   }
   const tab = t.closest("[data-filter]");

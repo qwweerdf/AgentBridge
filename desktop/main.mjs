@@ -50,6 +50,10 @@ function createWindow() {
               );
             }
           }
+          if (process.env.BRIDGE_SHOT_EVAL) {
+            await win.webContents.executeJavaScript(process.env.BRIDGE_SHOT_EVAL);
+            await new Promise((r) => setTimeout(r, 400));
+          }
           const img = await win.webContents.capturePage();
           fs.writeFileSync(process.env.BRIDGE_SHOT, img.toPNG());
         } catch (e) {
@@ -63,7 +67,7 @@ function createWindow() {
 
 ipcMain.handle("agents:list", () => core.AGENTS);
 ipcMain.handle("sessions:list", () => core.discoverAll());
-ipcMain.handle("session:preview", (_e, filePath, format) => core.previewSession(filePath, format, 40));
+ipcMain.handle("session:preview", (_e, filePath, format) => core.previewSession(filePath, format, 200));
 ipcMain.handle("session:switch", (_e, sourcePath, target, cwd) => core.switchTo(sourcePath, target, cwd));
 ipcMain.handle("shell:reveal", (_e, filePath) => {
   shell.showItemInFolder(filePath);

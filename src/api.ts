@@ -25,6 +25,8 @@ export interface PreviewEvent {
   role?: string;
   text?: string;
   toolName?: string;
+  ts?: string;
+  isError?: boolean;
 }
 
 export interface SessionPreview {
@@ -41,17 +43,20 @@ export interface SessionPreview {
 
 function toPreviewEvent(e: Event): PreviewEvent | undefined {
   if (e.kind === "message") {
-    const text = (e.text ?? "").slice(0, 4000);
+    const text = (e.text ?? "").slice(0, 8000);
     if (!text) return undefined;
-    return { kind: "message", role: e.role, text };
+    return { kind: "message", role: e.role, text, ts: e.timestamp };
   }
   if (e.kind === "tool_call") {
-    return { kind: "tool_call", role: "assistant", toolName: e.toolName ?? "tool" };
+    return { kind: "tool_call", toolName: e.toolName ?? "tool", ts: e.timestamp };
+  }
+  if (e.kind === "tool_result") {
+    return { kind: "tool_result", ts: e.timestamp, isError: e.payload.is_error === true };
   }
   return undefined;
 }
 
-export function previewSession(filePath: string, format: AgentFormat, limit = 30): SessionPreview {
+export function previewSession(filePath: string, format: AgentFormat, limit = 200): SessionPreview {
   const session: Session = parseSource({ format, path: filePath });
   const counts: Record<string, number> = {};
   for (const e of session.events) counts[e.kind] = (counts[e.kind] ?? 0) + 1;

@@ -2067,16 +2067,19 @@ var AGENTS = [
 ];
 function toPreviewEvent(e) {
   if (e.kind === "message") {
-    const text = (e.text ?? "").slice(0, 4e3);
+    const text = (e.text ?? "").slice(0, 8e3);
     if (!text) return void 0;
-    return { kind: "message", role: e.role, text };
+    return { kind: "message", role: e.role, text, ts: e.timestamp };
   }
   if (e.kind === "tool_call") {
-    return { kind: "tool_call", role: "assistant", toolName: e.toolName ?? "tool" };
+    return { kind: "tool_call", toolName: e.toolName ?? "tool", ts: e.timestamp };
+  }
+  if (e.kind === "tool_result") {
+    return { kind: "tool_result", ts: e.timestamp, isError: e.payload.is_error === true };
   }
   return void 0;
 }
-function previewSession(filePath, format, limit = 30) {
+function previewSession(filePath, format, limit = 200) {
   const session = parseSource({ format, path: filePath });
   const counts = {};
   for (const e of session.events) counts[e.kind] = (counts[e.kind] ?? 0) + 1;
