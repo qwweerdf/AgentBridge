@@ -2,6 +2,22 @@
 
 Move AI coding agent sessions between Claude Code and Codex through a canonical AEX master copy.
 
+
+## Install (no Node.js needed - the installer downloads Node 22 if missing)
+
+macOS / Linux:
+```bash
+curl -fsSL https://raw.githubusercontent.com/qwweerdf/AgentBridge/main/install.sh | sh
+```
+
+Windows (PowerShell):
+```powershell
+irm https://raw.githubusercontent.com/qwweerdf/AgentBridge/main/install.ps1 | iex
+```
+
+Local checkout: `./install.sh` (or `powershell -ExecutionPolicy Bypass -File .\install.ps1`).
+After installing, open a new terminal and run `bridge --help`.
+
 ```bash
 bridge list                 # discover local Claude Code / Codex sessions
 bridge switch <id|path> --to codex|claude [--cwd <dir>]
