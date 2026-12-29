@@ -1,0 +1,76 @@
+// AgentBridge desktop (Electron main process).
+import { app, BrowserWindow, ipcMain, shell } from "electron";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import * as core from "../dist/bridge-core.mjs";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+function createWindow() {
+  const win = new BrowserWindow({
+    width: 1320,
+    height: 860,
+    minWidth: 1040,
+    minHeight: 680,
+    backgroundColor: "#07080b",
+    title: "AgentBridge",
+    titleBarStyle: process.platform === "darwin" ? "hiddenInset" : "hidden",
+    trafficLightPosition: { x: 18, y: 18 },
+    webPreferences: {
+      preload: path.join(__dirname, "preload.cjs"),
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  });
+  win.loadFile(path.join(__dirname, "renderer", "index.html"));
+  win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  // Dev-only screenshot hook: BRIDGE_SHOT=/path/out.png [BRIDGE_SHOT_CLICK=1]
+  if (process.env.BRIDGE_SHOT) {
+    win.webContents.once("did-finish-load", () => {
+      setTimeout(async () => {
+        try {
+          const pick = process.env.BRIDGE_SHOT_CLICK;
+          if (pick) {
+            const sel =
+              pick === "1"
+                ? "document.querySelector('.session')"
+                : `[...document.querySelectorAll('.session')].find(b => b.dataset.path.includes(${JSON.stringify(pick)}))`;
+            await win.webContents.executeJavaScript(
+              `(${sel})?.click(); new Promise(r => setTimeout(r, 1800));`,
+            );
+          }
+          if (process.env.BRIDGE_SHOT_SWITCH) {
+            await win.webContents.executeJavaScript(
+              `document.querySelector('#do-switch')?.click(); new Promise(r => setTimeout(r, 3500));`,
+            );
+          }
+          const img = await win.webContents.capturePage();
+          fs.writeFileSync(process.env.BRIDGE_SHOT, img.toPNG());
+        } catch (e) {
+          console.error("BRIDGE_SHOT failed:", e);
+        }
+        app.quit();
+      }, 2200);
+    });
+  }
+}
+
+ipcMain.handle("agents:list", () => core.AGENTS);
+ipcMain.handle("sessions:list", () => core.discoverAll());
+ipcMain.handle("session:preview", (_e, filePath, format) => core.previewSession(filePath, format, 40));
+ipcMain.handle("session:switch", (_e, sourcePath, target, cwd) => core.switchTo(sourcePath, target, cwd));
+ipcMain.handle("shell:reveal", (_e, filePath) => {
+  shell.showItemInFolder(filePath);
+});
+
+app.whenReady().then(() => {
+  createWindow();
+  app.on("activate", () => {
+    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+  });
+});
+
+app.on("window-all-closed", () => {
+  if (process.platform !== "darwin") app.quit();
+});

@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:;" />
+  <title>AgentBridge</title>
+  <link rel="stylesheet" href="../../node_modules/@phosphor-icons/web/src/regular/style.css" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="bg-grid" aria-hidden="true"></div>
+  <div class="bg-glow" aria-hidden="true"></div>
+
+  <header class="titlebar">
+    <div class="brand">
+      <span class="brand-mark"><i class="ph ph-arrows-left-right"></i></span>
+      <span class="brand-name">bridge</span>
+      <span class="brand-sub">AGENTBRIDGE</span>
+    </div>
+    <div class="titlebar-actions no-drag">
+      <span class="pill-local"><i class="ph ph-shield-check"></i> LOCAL ONLY</span>
+      <button id="refresh" class="icon-btn" title="Refresh sessions" aria-label="Refresh sessions">
+        <i class="ph ph-arrow-clockwise"></i>
+      </button>
+    </div>
+  </header>
+
+  <main class="layout">
+    <aside class="sidebar">
+      <div class="search-box">
+        <i class="ph ph-magnifying-glass"></i>
+        <input id="search" type="text" placeholder="Search title, id, folder" autocomplete="off" spellcheck="false" />
+      </div>
+      <div class="filters" id="filters"></div>
+      <div class="session-list" id="session-list"></div>
+      <div class="sidebar-foot">
+        <i class="ph ph-plug"></i>
+        <span id="foot-text">Claude Code and Codex, more agents soon</span>
+      </div>
+    </aside>
+
+    <section class="stage" id="stage"></section>
+  </main>
+
+  <div id="toast" class="toast" role="status"></div>
+
+  <script src="../../node_modules/gsap/dist/gsap.min.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

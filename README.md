@@ -28,6 +28,19 @@ bridge switch <id|path> --to codex|claude [--cwd <dir>]
 2. projects that pack into a NEW native session file for the target agent (atomic, never overwrites)
 3. prints the `claude --resume <id>` / `codex resume <id>` command and a loss report
 
+## Desktop app (Electron)
+
+```bash
+npm install
+npm run build      # bundles CLI + desktop core (dist/bridge.mjs, dist/bridge-core.mjs)
+npm run desktop    # launches the Electron app
+```
+
+Dark tech UI, local only: search and filter Claude Code / Codex sessions, preview a conversation,
+pick the working directory, and hand off to the other agent with a new session id, resume command,
+desktop registration status and loss report. Agent list lives in `src/api.ts` (`AGENTS`), so adding
+an adapter is enough to show it in the app.
+
 Env overrides: `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `AGENTBRIDGE_HOME`.
 
 Requires Node >= 22.18 (runs `.ts` directly). `npm test`, `npm run typecheck`.
