@@ -1,20 +1,130 @@
-/* AgentBridge desktop renderer: minimal session switcher */
+/* AgentBridge desktop renderer */
 const api = window.bridge;
 const $ = (sel) => document.querySelector(sel);
-const canAnimate = !!window.gsap && !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-if (api.platform === "darwin") document.body.classList.add("darwin");
+const isMac = api.platform === "darwin";
+if (isMac) document.body.classList.add("darwin");
+
+const state = {
+  agents: [],
+  sessions: [],
+  filter: "all",
+  query: "",
+  selectedPath: null,
+  preview: null,
+  previewLoading: false,
+  modal: null, // { target, cwd, switching, result, error }
+};
+
+const esc = (s) =>
+  String(s ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+
+const agentOf = (id) => state.agents.find((a) => a.id === id) || { id, label: id, short: id };
 
 function mdHtml(text) {
   if (window.marked && window.DOMPurify) {
     try {
       return window.DOMPurify.sanitize(window.marked.parse(text, { gfm: true, breaks: true }));
     } catch {
-      // fall through to plain text
+      // fall back to plain text
     }
   }
   return `<p>${esc(text)}</p>`;
 }
 
+function fmtDate(iso) {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+function shortPath(p) {
+  if (!p) return "";
+  const parts = p.split(/[\\/]/).filter(Boolean);
+  return parts.length > 2 ? `…/${parts.slice(-2).join("/")}` : p;
+}
+
+function selectedSession() {
+  return state.sessions.find((s) => s.path === state.selectedPath);
+}
+
+function targetsFor(source) {
+  return state.agents.filter((a) => a.id !== source.format);
+}
+
+/* ---------- sidebar ---------- */
+function filteredSessions() {
+  const q = state.query.trim().toLowerCase();
+  return state.sessions.filter((s) => {
+    if (state.filter !== "all" && s.format !== state.filter) return false;
+    if (!q) return true;
+    return (
+      (s.title || "").toLowerCase().includes(q) ||
+      s.sessionId.toLowerCase().includes(q) ||
+      (s.cwd || "").toLowerCase().includes(q)
+    );
+  });
+}
+
+function renderTabs(snap = true) {
+  const counts = { all: state.sessions.length };
+  for (const s of state.sessions) counts[s.format] = (counts[s.format] || 0) + 1;
+  const items = [{ id: "all", label: "All" }, ...state.agents.map((a) => ({ id: a.id, label: a.short }))];
+  $("#tabs").innerHTML =
+    `<span class="t-tabs-pill" aria-hidden="true"></span>` +
+    items
+      .map(
+        (it) =>
+          `<button class="t-tab" role="tab" aria-selected="${state.filter === it.id}" data-filter="${it.id}">${esc(it.label)} <span class="n">${counts[it.id] ?? 0}</span></button>`,
+      )
+      .join("");
+  requestAnimationFrame(() => syncPill(snap));
+}
+
+function syncPill(snap) {
+  const pill = $(".t-tabs-pill");
+  const active = $(".t-tab[aria-selected='true']");
+  if (!pill || !active) return;
+  if (snap) pill.style.transition = "none";
+  pill.style.width = `${active.offsetWidth}px`;
+  pill.style.transform = `translateX(${active.offsetLeft}px)`;
+  if (snap) {
+    void pill.offsetWidth;
+    pill.style.transition = "";
+  }
+}
+
+function renderList() {
+  const list = filteredSessions();
+  const el = $("#session-list");
+  if (list.length === 0) {
+    el.innerHTML = `<div class="list-empty">${state.sessions.length ? "No matching sessions" : "No sessions found"}</div>`;
+    return;
+  }
+  el.innerHTML = list
+    .map((s) => {
+      const a = agentOf(s.format);
+      return `
+      <button class="session ${state.selectedPath === s.path ? "active" : ""}" data-path="${esc(s.path)}">
+        <span class="session-title">${esc(s.title || "(no title)")}</span>
+        <span class="session-meta">
+          <span class="agent ${s.format}"><span class="agent-dot ${s.format}"></span>${esc(a.short)}</span>
+          <span class="sep">/</span>
+          <span>${esc(fmtDate(s.mtime))}</span>
+          <span class="sep">/</span>
+          <span class="path">${esc(shortPath(s.cwd))}</span>
+        </span>
+      </button>`;
+    })
+    .join("");
+}
+
+/* ---------- chat blocks ---------- */
 function fmtDuration(ms) {
   if (ms < 1000) return "<1s";
   if (ms < 60000) return `${Math.round(ms / 1000)}s`;
@@ -23,7 +133,6 @@ function fmtDuration(ms) {
   return `${m}m ${s}s`;
 }
 
-/** Group consecutive tool_call / tool_result events into collapsible "Worked for Xs" blocks. */
 function buildBlocks(events) {
   const blocks = [];
   let work = null;
@@ -71,11 +180,12 @@ function renderWorkBlock(b) {
         }</div>`,
     )
     .join("");
-  return `<div class="work">
-    <button class="work-head"><i class="ph ph-caret-right chev"></i><span>${esc(label)}</span>${
-      count ? `<span class="count">${esc(count)}</span>` : ""
-    }</button>
-    <div class="work-body">${items}</div>
+  return `<div class="t-acc work" data-open="false">
+    <button class="t-acc-head" aria-expanded="false">
+      <span class="t-acc-chevron"><svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6.5L8 10.5L12 6.5"/></svg></span>
+      <span>${esc(label)}</span>${count ? `<span class="count">${esc(count)}</span>` : ""}
+    </button>
+    <div class="t-acc-panel"><div class="t-acc-panel-inner"><div class="work-body">${items}</div></div></div>
   </div>`;
 }
 
@@ -87,7 +197,6 @@ function renderBlock(b) {
   return `<div class="msg assistant"><div class="md clamped">${mdHtml(b.text)}</div></div>`;
 }
 
-/** Add a Show more toggle to assistant messages that are actually cut off by the clamp. */
 function setupClamps(root) {
   root.querySelectorAll(".md.clamped").forEach((md) => {
     if (md.scrollHeight <= md.clientHeight + 4) {
@@ -106,99 +215,6 @@ function setupClamps(root) {
   });
 }
 
-const state = {
-  agents: [],
-  sessions: [],
-  filter: "all",
-  query: "",
-  selectedPath: null,
-  preview: null,
-  previewLoading: false,
-  modal: null, // { target, cwd, switching, result, error }
-};
-
-const esc = (s) =>
-  String(s ?? "")
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;");
-
-const agentOf = (id) => state.agents.find((a) => a.id === id) || { id, label: id, short: id };
-
-function fmtDate(iso) {
-  if (!iso) return "";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "";
-  const pad = (n) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-}
-
-function shortPath(p) {
-  if (!p) return "";
-  const parts = p.split(/[\\/]/).filter(Boolean);
-  return parts.length > 2 ? `…/${parts.slice(-2).join("/")}` : p;
-}
-
-function selectedSession() {
-  return state.sessions.find((s) => s.path === state.selectedPath);
-}
-
-function targetsFor(source) {
-  return state.agents.filter((a) => a.id !== source.format);
-}
-
-/* ---------- sidebar ---------- */
-function filteredSessions() {
-  const q = state.query.trim().toLowerCase();
-  return state.sessions.filter((s) => {
-    if (state.filter !== "all" && s.format !== state.filter) return false;
-    if (!q) return true;
-    return (
-      (s.title || "").toLowerCase().includes(q) ||
-      s.sessionId.toLowerCase().includes(q) ||
-      (s.cwd || "").toLowerCase().includes(q)
-    );
-  });
-}
-
-function renderTabs() {
-  const counts = { all: state.sessions.length };
-  for (const s of state.sessions) counts[s.format] = (counts[s.format] || 0) + 1;
-  const items = [{ id: "all", label: "All" }, ...state.agents.map((a) => ({ id: a.id, label: a.short }))];
-  $("#tabs").innerHTML = items
-    .map(
-      (it) =>
-        `<button class="tab ${state.filter === it.id ? "active" : ""}" data-filter="${it.id}">${esc(it.label)} <span class="n">${counts[it.id] ?? 0}</span></button>`,
-    )
-    .join("");
-}
-
-function renderList() {
-  const list = filteredSessions();
-  const el = $("#session-list");
-  if (list.length === 0) {
-    el.innerHTML = `<div class="list-empty">${state.sessions.length ? "No matching sessions" : "No sessions found"}</div>`;
-    return;
-  }
-  el.innerHTML = list
-    .map((s) => {
-      const a = agentOf(s.format);
-      return `
-      <button class="session ${state.selectedPath === s.path ? "active" : ""}" data-path="${esc(s.path)}">
-        <span class="session-title">${esc(s.title || "(no title)")}</span>
-        <span class="session-meta">
-          <span class="agent ${s.format}">${esc(a.short)}</span>
-          <span class="sep">/</span>
-          <span>${esc(fmtDate(s.mtime))}</span>
-          <span class="sep">/</span>
-          <span class="path">${esc(shortPath(s.cwd))}</span>
-        </span>
-      </button>`;
-    })
-    .join("");
-}
-
 /* ---------- main ---------- */
 function renderTopbar() {
   const s = selectedSession();
@@ -208,16 +224,18 @@ function renderTopbar() {
     return;
   }
   const target = targetsFor(s)[0];
+  const a = agentOf(s.format);
   const title = state.preview.title || s.title || "(no title)";
   bar.innerHTML = `
     <div class="topbar-left">
+      <span class="agent-dot ${s.format}"></span>
       <span class="topbar-title">${esc(title)}</span>
       <span class="topbar-id">${esc(s.sessionId.slice(0, 8))}</span>
     </div>
     <div class="topbar-actions">
       ${
         target
-          ? `<button class="btn-primary" id="switch-btn"><i class="ph ph-arrows-left-right"></i>Switch to ${esc(target.short)}</button>`
+          ? `<button class="btn-primary" id="switch-btn"><span class="t-text-swap">Switch to ${esc(target.short)}</span></button>`
           : ""
       }
     </div>`;
@@ -237,11 +255,11 @@ function renderContent() {
   }
   if (state.previewLoading || !state.preview) {
     el.innerHTML = `<div class="skeleton">
-      <div class="sk" style="width: 34%"></div>
-      <div class="sk" style="width: 62%; height: 44px; margin-left: auto; border-radius: 18px"></div>
-      <div class="sk" style="width: 92%"></div>
-      <div class="sk" style="width: 84%"></div>
-      <div class="sk" style="width: 58%"></div>
+      <div class="sk pulse" style="width: 34%"></div>
+      <div class="sk pulse" style="width: 62%; height: 44px; margin-left: auto; border-radius: 18px"></div>
+      <div class="sk pulse" style="width: 92%"></div>
+      <div class="sk pulse" style="width: 84%"></div>
+      <div class="sk pulse" style="width: 58%"></div>
     </div>`;
     return;
   }
@@ -273,30 +291,55 @@ function openSwitchModal() {
   const s = selectedSession();
   const target = s && targetsFor(s)[0];
   if (!s || !target) return;
-  state.modal = {
-    target,
-    cwd: state.preview?.cwd || s.cwd || "",
-    switching: false,
-    result: null,
-    error: null,
-  };
-  renderModal(true);
+  state.modal = { target, cwd: state.preview?.cwd || s.cwd || "", switching: false, result: null, error: null };
+  const backdrop = $("#modal-backdrop");
+  const modal = $("#modal");
+  backdrop.hidden = false;
+  renderModal(false);
+  requestAnimationFrame(() => {
+    backdrop.classList.add("is-open");
+    modal.classList.add("is-open");
+  });
 }
 
 function closeModal() {
   if (state.modal?.switching) return;
+  if (!state.modal) return;
   state.modal = null;
-  $("#modal-backdrop").hidden = true;
-  $("#modal").innerHTML = "";
+  const backdrop = $("#modal-backdrop");
+  const modal = $("#modal");
+  backdrop.classList.remove("is-open");
+  modal.classList.remove("is-open");
+  backdrop.classList.add("is-closing");
+  modal.classList.add("is-closing");
+  setTimeout(() => {
+    backdrop.hidden = true;
+    backdrop.classList.remove("is-closing");
+    modal.classList.remove("is-closing");
+    modal.innerHTML = "";
+  }, 160);
 }
 
-function renderModal(animate) {
+function swapText(el, text) {
+  if (!el) return;
+  el.classList.add("is-exit");
+  setTimeout(() => {
+    el.textContent = text;
+    el.classList.remove("is-exit");
+    el.classList.add("is-enter-start");
+    void el.offsetWidth;
+    el.classList.remove("is-enter-start");
+  }, 150);
+}
+
+const CHECK_SVG = `<span class="t-success-check" data-state="in" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.2 4.2L19 7"/></svg></span>`;
+
+function renderModal() {
   const m = state.modal;
   if (!m) return;
   const s = selectedSession();
   const from = agentOf(s.format);
   const to = agentOf(m.target.id);
-  const backdrop = $("#modal-backdrop");
   const modal = $("#modal");
   let html = "";
 
@@ -325,21 +368,23 @@ function renderModal(animate) {
         <h2>Session switched</h2>
         <button class="icon-btn" data-modal-close aria-label="Close"><i class="ph ph-x"></i></button>
       </div>
-      <div class="result-status"><i class="ph ph-check-circle"></i>Now a ${esc(to.label)} session</div>
-      <div class="kv">
-        <div class="k">New session id</div>
-        <div class="v"><code>${esc(r.canonicalId)}</code>
-          <button class="copy-btn" data-copy="${esc(r.canonicalId)}" title="Copy"><i class="ph ph-copy"></i></button></div>
-      </div>
-      <div class="kv">
-        <div class="k">Resume command</div>
-        <div class="v"><code>${esc(r.resumeCommand)}</code>
-          <button class="copy-btn" data-copy="${esc(r.resumeCommand)}" title="Copy"><i class="ph ph-copy"></i></button></div>
-      </div>
-      <div class="kv">
-        <div class="k">Session file</div>
-        <div class="v"><code>${esc(r.targetPath)}</code>
-          <button class="copy-btn" data-copy="${esc(r.targetPath)}" title="Copy"><i class="ph ph-copy"></i></button></div>
+      <div class="result-status">${CHECK_SVG}Now a ${esc(to.label)} session</div>
+      <div class="fields-card">
+        <div class="kv">
+          <div class="k">New session id</div>
+          <div class="v"><code>${esc(r.canonicalId)}</code>
+            <button class="copy-btn" data-copy="${esc(r.canonicalId)}" title="Copy"><i class="ph ph-copy"></i></button></div>
+        </div>
+        <div class="kv">
+          <div class="k">Resume command</div>
+          <div class="v"><code>${esc(r.resumeCommand)}</code>
+            <button class="copy-btn" data-copy="${esc(r.resumeCommand)}" title="Copy"><i class="ph ph-copy"></i></button></div>
+        </div>
+        <div class="kv">
+          <div class="k">Session file</div>
+          <div class="v"><code>${esc(r.targetPath)}</code>
+            <button class="copy-btn" data-copy="${esc(r.targetPath)}" title="Copy"><i class="ph ph-copy"></i></button></div>
+        </div>
       </div>
       <div class="reg-line">${esc(reg)}</div>
       ${lossHtml}
@@ -356,10 +401,10 @@ function renderModal(animate) {
       ? `<div class="result-status fail"><i class="ph ph-warning-circle"></i>${esc(m.error)}</div>`
       : "";
     const confirmBtn = m.switching
-      ? `<button class="btn-primary" disabled><i class="ph ph-circle-notch spin"></i>Switching...</button>`
+      ? `<button class="btn-primary" disabled><span class="t-text-swap">Switching…</span></button>`
       : m.error
-        ? `<button class="btn-primary" data-confirm-switch><i class="ph ph-arrow-clockwise"></i>Try again</button>`
-        : `<button class="btn-primary" data-confirm-switch><i class="ph ph-arrows-left-right"></i>Switch to ${esc(to.label)}</button>`;
+        ? `<button class="btn-primary" data-confirm-switch><i class="ph ph-arrow-clockwise"></i><span class="t-text-swap">Try again</span></button>`
+        : `<button class="btn-primary" data-confirm-switch><i class="ph ph-arrows-left-right"></i><span class="t-text-swap">Switch to ${esc(to.label)}</span></button>`;
     html = `
       <div class="modal-head">
         <h2>Switch session</h2>
@@ -389,8 +434,7 @@ function renderModal(animate) {
       <div class="note"><i class="ph ph-info"></i><span>A new session with a new id is created. The original session is never modified.</span></div>`;
   }
 
-  modal.innerHTML = html;
-  backdrop.hidden = false;
+  modal.innerHTML = `<div class="modal-inner ${m.error ? "shake" : ""}">${html}</div>`;
 
   const cwdInput = $("#modal-cwd");
   if (cwdInput) {
@@ -398,17 +442,6 @@ function renderModal(animate) {
       if (state.modal) state.modal.cwd = e.target.value;
     });
     if (!m.switching && !m.result && !m.error) cwdInput.focus();
-  }
-
-  if (animate && canAnimate) {
-    window.gsap.fromTo(modal, { opacity: 0, y: 10, scale: 0.98 }, { opacity: 1, y: 0, scale: 1, duration: 0.2, ease: "power2.out", clearProps: "all" });
-    if (m.result) {
-      window.gsap.fromTo(
-        modal.querySelectorAll(".kv, .result-status, .loss-title, .loss-list"),
-        { opacity: 0, y: 6 },
-        { opacity: 1, y: 0, duration: 0.25, ease: "power2.out", stagger: 0.03, clearProps: "all" },
-      );
-    }
   }
 }
 
@@ -418,18 +451,28 @@ async function confirmSwitch() {
   if (!m || !s || m.switching) return;
   m.switching = true;
   m.error = null;
-  renderModal(false);
+  // text states swap on the button without re-rendering the modal
+  const btn = document.querySelector("[data-confirm-switch]");
+  if (btn) {
+    btn.disabled = true;
+    const label = btn.querySelector(".t-text-swap");
+    const icon = btn.querySelector("i");
+    if (icon) icon.className = "ph ph-circle-notch";
+    swapText(label, "Switching…");
+  }
+  const cancel = document.querySelector('.modal-actions .btn-ghost[data-modal-close]');
+  if (cancel) cancel.disabled = true;
   try {
     const cwd = (m.cwd || "").trim() || undefined;
     m.result = await api.switchSession(s.path, m.target.id, cwd);
     state.sessions = await api.listSessions();
-    renderTabs();
+    renderTabs(false);
     renderList();
   } catch (err) {
     m.error = err?.message || String(err);
   } finally {
     m.switching = false;
-    renderModal(true);
+    renderModal();
   }
 }
 
@@ -480,15 +523,23 @@ document.addEventListener("click", async (e) => {
     openSwitchModal();
     return;
   }
-  const workHead = t.closest(".work-head");
-  if (workHead) {
-    workHead.closest(".work").classList.toggle("open");
+  const accHead = t.closest(".t-acc-head");
+  if (accHead) {
+    const acc = accHead.closest(".t-acc");
+    const open = acc.dataset.open !== "true";
+    acc.dataset.open = String(open);
+    accHead.setAttribute("aria-expanded", String(open));
     return;
   }
   const tab = t.closest("[data-filter]");
   if (tab) {
-    state.filter = tab.dataset.filter;
-    renderTabs();
+    const next = tab.dataset.filter;
+    if (next === state.filter) return;
+    state.filter = next;
+    document.querySelectorAll(".t-tab").forEach((b) => {
+      b.setAttribute("aria-selected", String(b.dataset.filter === next));
+    });
+    syncPill(false);
     renderList();
     return;
   }
@@ -499,8 +550,20 @@ document.addEventListener("click", async (e) => {
 });
 
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && state.modal) closeModal();
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+    e.preventDefault();
+    const input = $("#search");
+    input.focus();
+    input.select();
+    return;
+  }
+  if (e.key === "Escape") {
+    if (state.modal) closeModal();
+    else if (document.activeElement === $("#search")) $("#search").blur();
+  }
 });
+
+window.addEventListener("resize", () => syncPill(true));
 
 $("#search").addEventListener("input", (e) => {
   state.query = e.target.value;
@@ -536,9 +599,9 @@ let toastTimer;
 function showToast(text) {
   const el = $("#toast");
   el.textContent = text;
-  el.classList.add("show");
+  el.classList.add("is-open");
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el.classList.remove("show"), 1500);
+  toastTimer = setTimeout(() => el.classList.remove("is-open"), 1600);
 }
 
 async function loadSessions() {
@@ -552,13 +615,14 @@ async function loadSessions() {
     state.selectedPath = null;
     state.preview = null;
   }
-  renderTabs();
+  renderTabs(true);
   renderList();
   renderTopbar();
   renderContent();
 }
 
 async function boot() {
+  if (!isMac) $("#kbd-hint").textContent = "Ctrl K";
   state.agents = await api.agents();
   await loadSessions();
 }

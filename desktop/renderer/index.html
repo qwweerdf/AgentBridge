@@ -14,17 +14,21 @@
       <div class="side-head">
         <span class="logo"><i class="ph ph-arrows-left-right"></i></span>
         <span class="app-name">AgentBridge</span>
-        <button id="refresh" class="icon-btn" title="Refresh" aria-label="Refresh sessions">
+        <button id="refresh" class="icon-btn" title="Refresh sessions" aria-label="Refresh sessions">
           <i class="ph ph-arrow-clockwise"></i>
         </button>
       </div>
       <div class="search-box">
         <i class="ph ph-magnifying-glass"></i>
         <input id="search" type="text" placeholder="Search sessions" autocomplete="off" spellcheck="false" />
+        <kbd id="kbd-hint">⌘K</kbd>
       </div>
-      <div class="tabs" id="tabs"></div>
+      <div class="tabs t-tabs" role="tablist" id="tabs"></div>
       <div class="session-list" id="session-list"></div>
-      <div class="side-foot">Local only, your sessions stay on this machine</div>
+      <div class="side-foot">
+        <span>Claude Code + Codex</span>
+        <span>Local only</span>
+      </div>
     </aside>
 
     <main class="main">
@@ -33,13 +37,12 @@
     </main>
   </div>
 
-  <div class="modal-backdrop" id="modal-backdrop" hidden>
-    <div class="modal" id="modal" role="dialog" aria-modal="true"></div>
+  <div class="backdrop" id="modal-backdrop" hidden>
+    <div class="modal t-modal" id="modal" role="dialog" aria-modal="true"></div>
   </div>
 
-  <div id="toast" class="toast" role="status"></div>
+  <div id="toast" class="toast t-toast" role="status"></div>
 
-  <script src="../../node_modules/gsap/dist/gsap.min.js"></script>
   <script src="../../node_modules/marked/lib/marked.umd.js"></script>
   <script src="../../node_modules/dompurify/dist/purify.min.js"></script>
   <script src="app.js"></script>
