@@ -156,7 +156,7 @@ export function parse(file: string): Session {
       continue;
     }
     if (role === "assistant") model = model || str(message.model);
-    events.push(...eventsFromContent(record, role, message.content));
+    events.push(...eventsFromContent(record, role, message.content, str(message.id)));
     if (value.toolUseResult !== undefined && value.toolUseResult !== null) {
       events.push(opaqueEvent(record, "top_level_tool_result_metadata"));
     } else if (value.sourceToolAssistantUUID) {
@@ -493,7 +493,7 @@ function validPreservedCompactionBackEdge(
   return cursor === anchor && preservedPath.has(head);
 }
 
-function eventsFromContent(record: JsonlRecord, role: Role, content: unknown): Event[] {
+function eventsFromContent(record: JsonlRecord, role: Role, content: unknown, messageId?: string): Event[] {
   const timestamp = str(record.value.timestamp);
   const result: Event[] = [];
   if (typeof content === "string") {
@@ -526,7 +526,7 @@ function eventsFromContent(record: JsonlRecord, role: Role, content: unknown): E
       const ev: Event = {
         kind: "tool_call",
         role: "assistant",
-        payload: { input: block.input ?? {} },
+        payload: { input: block.input ?? {}, ...(messageId ? { message_id: messageId } : {}) },
         provenance: prov,
       };
       if (timestamp) ev.timestamp = timestamp;

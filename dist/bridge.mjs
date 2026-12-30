@@ -626,7 +626,7 @@ function parse(file) {
       continue;
     }
     if (role === "assistant") model = model || str(message.model);
-    events.push(...eventsFromContent(record, role, message.content));
+    events.push(...eventsFromContent(record, role, message.content, str(message.id)));
     if (value.toolUseResult !== void 0 && value.toolUseResult !== null) {
       events.push(opaqueEvent(record, "top_level_tool_result_metadata"));
     } else if (value.sourceToolAssistantUUID) {
@@ -908,7 +908,7 @@ function validPreservedCompactionBackEdge(boundary, logicalParent, seen, byUuid)
   }
   return cursor === anchor && preservedPath.has(head);
 }
-function eventsFromContent(record, role, content) {
+function eventsFromContent(record, role, content, messageId) {
   const timestamp = str(record.value.timestamp);
   const result = [];
   if (typeof content === "string") {
@@ -941,7 +941,7 @@ function eventsFromContent(record, role, content) {
       const ev = {
         kind: "tool_call",
         role: "assistant",
-        payload: { input: block.input ?? {} },
+        payload: { input: block.input ?? {}, ...messageId ? { message_id: messageId } : {} },
         provenance: prov
       };
       if (timestamp) ev.timestamp = timestamp;

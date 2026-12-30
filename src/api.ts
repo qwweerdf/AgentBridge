@@ -28,6 +28,8 @@ export interface PreviewEvent {
   toolName?: string;
   ts?: string;
   isError?: boolean;
+  /** Parallel tool calls made in one assistant step share this group id. */
+  groupId?: string;
 }
 
 export interface SessionPreview {
@@ -49,7 +51,8 @@ function toPreviewEvent(e: Event): PreviewEvent | undefined {
     return { kind: "message", role: e.role, text, ts: e.timestamp };
   }
   if (e.kind === "tool_call") {
-    return { kind: "tool_call", toolName: e.toolName ?? "tool", ts: e.timestamp };
+    const gid = typeof e.payload.message_id === "string" ? e.payload.message_id : undefined;
+    return { kind: "tool_call", toolName: e.toolName ?? "tool", ts: e.timestamp, ...(gid ? { groupId: gid } : {}) };
   }
   if (e.kind === "tool_result") {
     return { kind: "tool_result", ts: e.timestamp, isError: e.payload.is_error === true };

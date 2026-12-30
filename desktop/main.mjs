@@ -76,6 +76,30 @@ ipcMain.handle("session:open-terminal", (_e, target, sessionId, cwd) =>
 ipcMain.handle("session:open-app", (_e, target, sessionId, claudeLocalId) =>
   core.openInApp(target, sessionId, claudeLocalId),
 );
+const prefsFile = () => path.join(app.getPath("userData"), "prefs.json");
+ipcMain.handle("prefs:get", (_e, key) => {
+  try {
+    return JSON.parse(fs.readFileSync(prefsFile(), "utf8"))[key];
+  } catch {
+    return undefined;
+  }
+});
+ipcMain.handle("prefs:set", (_e, key, value) => {
+  try {
+    let data = {};
+    try {
+      data = JSON.parse(fs.readFileSync(prefsFile(), "utf8"));
+    } catch {
+      // no prefs yet
+    }
+    data[key] = value;
+    fs.mkdirSync(path.dirname(prefsFile()), { recursive: true });
+    fs.writeFileSync(prefsFile(), JSON.stringify(data));
+    return true;
+  } catch {
+    return false;
+  }
+});
 ipcMain.handle("shell:reveal", (_e, filePath) => {
   shell.showItemInFolder(filePath);
 });

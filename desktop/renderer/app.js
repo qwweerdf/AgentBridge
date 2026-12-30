@@ -22,6 +22,7 @@ const STRINGS = {
     worked: "Worked",
     tools: "{n} tools",
     tool1: "{n} tool",
+    usedTools: "Used {n} tools",
     showMore: "Show more",
     showLess: "Show less",
     switchTo: "Switch to {agent}",
@@ -76,6 +77,7 @@ const STRINGS = {
     worked: "Worked",
     tools: "{n} 个工具",
     tool1: "{n} 个工具",
+    usedTools: "使用 {n} 个工具",
     showMore: "展开",
     showLess: "收起",
     switchTo: "切换到 {agent}",
@@ -116,16 +118,10 @@ const STRINGS = {
   },
 };
 
-function loadLang() {
-  try {
-    const saved = localStorage.getItem("bridge.lang");
-    if (saved && STRINGS[saved]) return saved;
-  } catch {
-    // storage unavailable
-  }
+function systemLang() {
   return (navigator.language || "en").toLowerCase().startsWith("zh") ? "zh" : "en";
 }
-let lang = loadLang();
+let lang = systemLang();
 function t(key, vars = {}) {
   let s = (STRINGS[lang] && STRINGS[lang][key]) || STRINGS.en[key] || key;
   for (const [k, v] of Object.entries(vars)) s = s.replaceAll(`{${k}}`, v);
@@ -289,7 +285,14 @@ function buildBlocks(events) {
     }
     if (!turn) turn = { items: [] };
     if (ev.kind === "tool_call") {
-      turn.items.push({ kind: "tool", name: ev.toolName || "tool", hasResult: false, isError: false, ts: ev.ts });
+      turn.items.push({
+        kind: "tool",
+        name: ev.toolName || "tool",
+        hasResult: false,
+        isError: false,
+        ts: ev.ts,
+        group: ev.groupId || null,
+      });
     } else if (ev.kind === "tool_result") {
       const tool = [...turn.items].reverse().find((it) => it.kind === "tool" && !it.hasResult);
       if (tool) {
@@ -312,14 +315,46 @@ function renderWorkedBlock(b) {
   const toolCount = tools.length ? t(tools.length === 1 ? "tool1" : "tools", { n: tools.length }) : "";
   const meta = [dur, toolCount].filter(Boolean).join(" / ");
 
-  const body = b.items
-    .map((it) => {
-      if (it.kind === "tool") {
-        return `<div class="work-item"><i class="ph ph-wrench"></i><span class="mono">${esc(it.name)}</span>${
-          it.isError ? `<span class="err">failed</span>` : ""
-        }</div>`;
+  const CHEV = `<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6.5L8 10.5L12 6.5"/></svg>`;
+  const toolRow = (it) =>
+    `<div class="work-item"><i class="ph ph-wrench"></i><span class="mono">${esc(it.name)}</span>${
+      it.isError ? `<span class="err">failed</span>` : ""
+    }</div>`;
+
+  // Group consecutive tool calls made in the same step (same timestamp) into a
+  // nested collapsible batch when there is more than one tool.
+  const parts = [];
+  let batch = null;
+  let batchKey = null;
+  for (const it of b.items) {
+    if (it.kind === "tool") {
+      // Same assistant step: shared message id (Claude), else identical timestamp (Codex).
+      const key = it.group || it.ts || null;
+      if (!batch || !key || !batchKey || key !== batchKey) {
+        batch = [];
+        batchKey = key;
+        parts.push({ type: "tools", tools: batch });
       }
-      return `<div class="work-text md">${mdHtml(it.text)}</div>`;
+      batch.push(it);
+    } else {
+      batch = null;
+      batchKey = null;
+      parts.push({ type: "text", text: it.text });
+    }
+  }
+  const body = parts
+    .map((p) => {
+      if (p.type === "text") return `<div class="work-text md">${mdHtml(p.text)}</div>`;
+      if (p.tools.length === 1) return toolRow(p.tools[0]);
+      return `<div class="t-acc work-tools" data-open="false">
+        <button class="t-acc-head small" aria-expanded="false">
+          <span class="t-acc-chevron">${CHEV}</span>
+          <span>${esc(t("usedTools", { n: p.tools.length }))}</span>
+        </button>
+        <div class="t-acc-panel"><div class="t-acc-panel-inner"><div class="work-body">${p.tools
+          .map(toolRow)
+          .join("")}</div></div></div>
+      </div>`;
     })
     .join("");
 
@@ -725,11 +760,7 @@ $("#refresh").addEventListener("click", async () => {
 
 $("#lang-toggle").addEventListener("click", () => {
   lang = lang === "zh" ? "en" : "zh";
-  try {
-    localStorage.setItem("bridge.lang", lang);
-  } catch {
-    // ignore
-  }
+  api.setPref("lang", lang);
   applyStaticI18n();
   renderTabs(true);
   renderList();
@@ -797,6 +828,12 @@ async function loadSessions() {
 
 async function boot() {
   if (!isMac) $("#kbd-hint").textContent = "Ctrl K";
+  try {
+    const saved = await api.getPref("lang");
+    if (saved && STRINGS[saved]) lang = saved;
+  } catch {
+    // keep system language
+  }
   applyStaticI18n();
   state.agents = await api.agents();
   await loadSessions();

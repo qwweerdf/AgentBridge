@@ -12,4 +12,6 @@ contextBridge.exposeInMainWorld("bridge", {
   openApp: (target, sessionId, claudeLocalId) =>
     ipcRenderer.invoke("session:open-app", target, sessionId, claudeLocalId),
   reveal: (filePath) => ipcRenderer.invoke("shell:reveal", filePath),
+  getPref: (key) => ipcRenderer.invoke("prefs:get", key),
+  setPref: (key, value) => ipcRenderer.invoke("prefs:set", key, value),
 });
