@@ -396,7 +396,7 @@ body.darwin .side-head { padding-left: 84px; }
 
 /* file references (highlighted, hover shows original path tooltip) */
 .file-ref {
-  border-radius: 4px; cursor: default;
+  border-radius: 4px; cursor: pointer;
   background: rgba(201, 247, 90, 0.10);
   box-shadow: inset 0 0 0 1px rgba(201, 247, 90, 0.18);
   color: #e4f2c8;

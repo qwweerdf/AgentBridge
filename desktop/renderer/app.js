@@ -412,24 +412,19 @@ function renderWorkedBlock(b) {
   // nested collapsible batch when there is more than one tool.
   const parts = [];
   let batch = null;
-  let batchKey = null;
   for (const it of b.items) {
     if (it.kind === "tool") {
-      // Same assistant step: shared message id (Claude), else identical timestamp (Codex).
-      const key = it.group || it.ts || null;
-      if (!batch || !key || !batchKey || key !== batchKey) {
+      // Any run of consecutive tools is one batch: >1 collapses into a nested group.
+      if (!batch) {
         batch = [];
-        batchKey = key;
         parts.push({ type: "tools", tools: batch });
       }
       batch.push(it);
     } else if (it.kind === "image") {
       batch = null;
-      batchKey = null;
       parts.push({ type: "image", url: it.url });
     } else {
       batch = null;
-      batchKey = null;
       parts.push({ type: "text", text: it.text });
     }
   }
@@ -775,6 +770,13 @@ document.addEventListener("click", async (e) => {
     await confirmSwitch();
     return;
   }
+  const fileRef = target.closest(".file-ref");
+  if (fileRef) {
+    fileTip.hidden = true;
+    await navigator.clipboard.writeText(fileRef.dataset.path || "");
+    showToast(t("copied"));
+    return;
+  }
   const copyBtn = target.closest("[data-copy]");
   if (copyBtn) {
     await navigator.clipboard.writeText(copyBtn.dataset.copy);
@@ -848,7 +850,10 @@ function placeTip(e) {
 }
 document.addEventListener("mouseover", (e) => {
   const el = e.target.closest && e.target.closest(".file-ref");
-  if (!el) return;
+  if (!el) {
+    fileTip.hidden = true;
+    return;
+  }
   fileTip.textContent = el.dataset.path || "";
   fileTip.hidden = false;
   placeTip(e);
@@ -858,7 +863,14 @@ document.addEventListener("mousemove", (e) => {
 });
 document.addEventListener("mouseout", (e) => {
   const el = e.target.closest && e.target.closest(".file-ref");
-  if (el) fileTip.hidden = true;
+  const to = e.relatedTarget && e.relatedTarget.closest && e.relatedTarget.closest(".file-ref");
+  if (el && el !== to) fileTip.hidden = true;
+});
+$("#content").addEventListener("scroll", () => {
+  fileTip.hidden = true;
+});
+window.addEventListener("blur", () => {
+  fileTip.hidden = true;
 });
 
 document.addEventListener("keydown", (e) => {
