@@ -27,6 +27,7 @@ function createWindow() {
   win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   // Dev-only screenshot hook: BRIDGE_SHOT=/path/out.png [BRIDGE_SHOT_CLICK=1]
   if (process.env.BRIDGE_SHOT) {
+    win.webContents.on("console-message", (_e, _level, message) => console.log("[renderer]", message));
     win.webContents.once("did-finish-load", () => {
       setTimeout(async () => {
         try {
@@ -69,6 +70,12 @@ ipcMain.handle("agents:list", () => core.AGENTS);
 ipcMain.handle("sessions:list", () => core.discoverAll());
 ipcMain.handle("session:preview", (_e, filePath, format) => core.previewSession(filePath, format, 200));
 ipcMain.handle("session:switch", (_e, sourcePath, target, cwd) => core.switchTo(sourcePath, target, cwd));
+ipcMain.handle("session:open-terminal", (_e, target, sessionId, cwd) =>
+  core.openInTerminal(target, sessionId, cwd),
+);
+ipcMain.handle("session:open-app", (_e, target, sessionId, claudeLocalId) =>
+  core.openInApp(target, sessionId, claudeLocalId),
+);
 ipcMain.handle("shell:reveal", (_e, filePath) => {
   shell.showItemInFolder(filePath);
 });

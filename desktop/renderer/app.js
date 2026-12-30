@@ -343,9 +343,13 @@ function renderModal(animate) {
       </div>
       <div class="reg-line">${esc(reg)}</div>
       ${lossHtml}
-      <div class="modal-actions">
+      <div class="modal-actions row">
+        <button class="btn-primary" data-open-app ${r.target === "codex" || r.claudeDesktopRecord ? "" : "disabled"}><i class="ph ph-app-window"></i>Open in ${esc(to.short)} app</button>
+        <button class="btn-ghost" data-open-terminal><i class="ph ph-terminal-window"></i>Open in terminal</button>
+      </div>
+      <div class="modal-actions secondary">
         <button class="btn-ghost" data-reveal="${esc(r.targetPath)}"><i class="ph ph-folder-open"></i>Show file</button>
-        <button class="btn-primary" data-modal-close>Done</button>
+        <button class="btn-ghost" data-modal-close>Done</button>
       </div>`;
   } else {
     const statusHtml = m.error
@@ -449,6 +453,22 @@ document.addEventListener("click", async (e) => {
   if (copyBtn) {
     await navigator.clipboard.writeText(copyBtn.dataset.copy);
     showToast("Copied");
+    return;
+  }
+  const openAppBtn = t.closest("[data-open-app]");
+  if (openAppBtn) {
+    const r = state.modal?.result;
+    if (!r) return;
+    const res = await api.openApp(r.target, r.canonicalId, r.claudeLocalSessionId);
+    showToast(res.message || (res.ok ? "Opened" : "Could not open the app"));
+    return;
+  }
+  const openTermBtn = t.closest("[data-open-terminal]");
+  if (openTermBtn) {
+    const r = state.modal?.result;
+    if (!r) return;
+    const res = await api.openTerminal(r.target, r.canonicalId, r.cwd);
+    showToast(res.message || (res.ok ? "Opened in terminal" : "Could not open a terminal"));
     return;
   }
   const revealBtn = t.closest("[data-reveal]");

@@ -84,6 +84,8 @@ export interface SwitchResult {
   codexIndexed?: "indexed" | "no-codex-binary" | "index-failed";
   /** Claude target only: registry file written for the Claude desktop app, if any. */
   claudeDesktopRecord?: string;
+  /** Claude target only: local_<uuid> session id in the Claude desktop registry (for deep links). */
+  claudeLocalSessionId?: string;
 }
 
 export async function switchSession(
@@ -137,6 +139,7 @@ export async function switchSession(
 
   let codexIndexed: SwitchResult["codexIndexed"];
   let claudeDesktopRecord: string | undefined;
+  let claudeLocalSessionId: string | undefined;
   if (target === "codex") {
     const bin = findCodexBinary();
     if (!bin) codexIndexed = "no-codex-binary";
@@ -151,7 +154,7 @@ export async function switchSession(
     )?.text;
     const title = (session.title || firstUserText || "Untitled").replace(/\s+/g, " ").trim().slice(0, 80);
     const completedTurns = session.events.filter((e) => e.kind === "message" && e.role === "user").length;
-    claudeDesktopRecord = registerClaudeDesktopSession({
+    const reg = registerClaudeDesktopSession({
       cliSessionId: canonicalId,
       cwd,
       title,
@@ -160,6 +163,8 @@ export async function switchSession(
       lastActivityAtMs: msTimes[msTimes.length - 1] ?? Date.parse(timestamp),
       completedTurns: Math.max(completedTurns, 1),
     });
+    claudeDesktopRecord = reg?.file;
+    claudeLocalSessionId = reg?.sessionId;
   }
 
   return {
@@ -177,5 +182,6 @@ export async function switchSession(
     pinnedTargetVersion,
     ...(codexIndexed ? { codexIndexed } : {}),
     ...(claudeDesktopRecord ? { claudeDesktopRecord } : {}),
+    ...(claudeLocalSessionId ? { claudeLocalSessionId } : {}),
   };
 }

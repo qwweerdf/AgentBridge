@@ -7,5 +7,9 @@ contextBridge.exposeInMainWorld("bridge", {
   preview: (filePath, format) => ipcRenderer.invoke("session:preview", filePath, format),
   switchSession: (sourcePath, target, cwd) =>
     ipcRenderer.invoke("session:switch", sourcePath, target, cwd),
+  openTerminal: (target, sessionId, cwd) =>
+    ipcRenderer.invoke("session:open-terminal", target, sessionId, cwd),
+  openApp: (target, sessionId, claudeLocalId) =>
+    ipcRenderer.invoke("session:open-app", target, sessionId, claudeLocalId),
   reveal: (filePath) => ipcRenderer.invoke("shell:reveal", filePath),
 });

@@ -3,9 +3,10 @@
 
 import { discoverAll, type DiscoveredSession } from "./discovery.ts";
 import { parseSource, switchSession, type SwitchResult } from "./migrate.ts";
+import { openInApp, openInTerminal } from "./opener.ts";
 import type { AgentFormat, Event, Session } from "./model.ts";
 
-export { discoverAll, switchSession };
+export { discoverAll, switchSession, openInApp, openInTerminal };
 export type { DiscoveredSession, SwitchResult };
 
 /** Agent registry: add an entry here when a new agent adapter lands. */

@@ -1893,7 +1893,7 @@ function registerClaudeDesktopSession(rec) {
   };
   const file = path6.join(registry.dir, `${localId}.json`);
   writeAtomicNoOverwrite(file, JSON.stringify(record) + "\n");
-  return file;
+  return { file, sessionId: localId };
 }
 
 // src/store.ts
@@ -1991,7 +1991,7 @@ async function switchSession(arg, target, opts = {}) {
   let targetPath;
   let bytes;
   let dropped;
-  let resumeCommand;
+  let resumeCommand2;
   let pinnedTargetVersion;
   if (target === "claude") {
     pinnedTargetVersion = PINNED_CLAUDE_VERSION;
@@ -2004,7 +2004,7 @@ async function switchSession(arg, target, opts = {}) {
       projectDirectoryName(cwd),
       `${canonicalId}.jsonl`
     );
-    resumeCommand = `claude --resume ${canonicalId}`;
+    resumeCommand2 = `claude --resume ${canonicalId}`;
   } else {
     pinnedTargetVersion = PINNED_CODEX_VERSION;
     const out = serializePaginated(session, {
@@ -2016,11 +2016,12 @@ async function switchSession(arg, target, opts = {}) {
     bytes = out.bytes;
     dropped = out.dropped;
     targetPath = path8.join(codexHome(), rolloutRelativePath(canonicalId, timestamp));
-    resumeCommand = `codex resume ${canonicalId}`;
+    resumeCommand2 = `codex resume ${canonicalId}`;
   }
   writeAtomicNoOverwrite(targetPath, bytes);
   let codexIndexed;
   let claudeDesktopRecord;
+  let claudeLocalSessionId;
   if (target === "codex") {
     const bin = findCodexBinary();
     if (!bin) codexIndexed = "no-codex-binary";
@@ -2032,7 +2033,7 @@ async function switchSession(arg, target, opts = {}) {
     )?.text;
     const title = (session.title || firstUserText || "Untitled").replace(/\s+/g, " ").trim().slice(0, 80);
     const completedTurns = session.events.filter((e) => e.kind === "message" && e.role === "user").length;
-    claudeDesktopRecord = registerClaudeDesktopSession({
+    const reg = registerClaudeDesktopSession({
       cliSessionId: canonicalId,
       cwd,
       title,
@@ -2041,6 +2042,8 @@ async function switchSession(arg, target, opts = {}) {
       lastActivityAtMs: msTimes[msTimes.length - 1] ?? Date.parse(timestamp),
       completedTurns: Math.max(completedTurns, 1)
     });
+    claudeDesktopRecord = reg?.file;
+    claudeLocalSessionId = reg?.sessionId;
   }
   return {
     canonicalId,
@@ -2048,7 +2051,7 @@ async function switchSession(arg, target, opts = {}) {
     source,
     target,
     targetPath,
-    resumeCommand,
+    resumeCommand: resumeCommand2,
     cwd,
     eventCount: session.events.length,
     rawRecordCount: session.rawRecordCount,
@@ -2056,8 +2059,106 @@ async function switchSession(arg, target, opts = {}) {
     sourceCliVersion: session.cliVersion,
     pinnedTargetVersion,
     ...codexIndexed ? { codexIndexed } : {},
-    ...claudeDesktopRecord ? { claudeDesktopRecord } : {}
+    ...claudeDesktopRecord ? { claudeDesktopRecord } : {},
+    ...claudeLocalSessionId ? { claudeLocalSessionId } : {}
   };
+}
+
+// src/opener.ts
+import { spawn as spawn2, spawnSync } from "node:child_process";
+function shQuote(s) {
+  return `'${s.replaceAll("'", `'\\''`)}'`;
+}
+function winQuote(s) {
+  return `"${s.replaceAll('"', '""')}"`;
+}
+function resumeCommand(target, sessionId, platform) {
+  if (target === "claude") return `claude --resume ${sessionId}`;
+  const bin = findCodexBinary();
+  if (!bin) return `codex resume ${sessionId}`;
+  return platform === "win32" ? `${winQuote(bin)} resume ${sessionId}` : `${shQuote(bin)} resume ${sessionId}`;
+}
+function escapeAppleScript(s) {
+  return s.replaceAll("\\", "\\\\").replaceAll('"', '\\"');
+}
+function openInTerminal(target, sessionId, cwd) {
+  const platform = process.platform;
+  const cmd = resumeCommand(target, sessionId, platform);
+  if (platform === "darwin") {
+    const shellCmd2 = `cd ${shQuote(cwd)} && ${cmd}`;
+    const script = `tell application "Terminal"
+activate
+do script "${escapeAppleScript(shellCmd2)}"
+end tell`;
+    const r = spawnSync("osascript", ["-e", script], { encoding: "utf8" });
+    if (r.status !== 0) {
+      return { ok: false, message: r.stderr?.trim() || "Could not open Terminal" };
+    }
+    return { ok: true, message: "Opened in Terminal" };
+  }
+  if (platform === "win32") {
+    const ps = `Set-Location -LiteralPath '${cwd.replaceAll("'", "''")}'; ${cmd}`;
+    try {
+      const child = spawn2("cmd.exe", ["/c", "start", "", "powershell.exe", "-NoExit", "-Command", ps], {
+        detached: true,
+        stdio: "ignore"
+      });
+      child.unref();
+      return { ok: true, message: "Opened in PowerShell" };
+    } catch (e) {
+      return { ok: false, message: e?.message || "Could not open PowerShell" };
+    }
+  }
+  const shellCmd = `cd ${shQuote(cwd)} && ${cmd}`;
+  const candidates = [
+    ["x-terminal-emulator", ["-e", "bash", "-lc", shellCmd]],
+    ["gnome-terminal", ["--", "bash", "-lc", shellCmd]],
+    ["konsole", ["-e", "bash", "-lc", shellCmd]],
+    ["xterm", ["-e", "bash", "-lc", shellCmd]]
+  ];
+  for (const [bin, args] of candidates) {
+    try {
+      const child = spawn2(bin, args, { detached: true, stdio: "ignore" });
+      child.unref();
+      return { ok: true, message: `Opened in ${bin}` };
+    } catch {
+    }
+  }
+  return { ok: false, message: "No terminal emulator found" };
+}
+function openInApp(target, sessionId, claudeLocalSessionId) {
+  let url;
+  if (target === "codex") {
+    url = `codex://threads/${encodeURIComponent(sessionId)}`;
+  } else if (claudeLocalSessionId) {
+    url = `claude://code/continue?session=${encodeURIComponent(claudeLocalSessionId)}`;
+  } else {
+    url = "claude://code/main-window";
+  }
+  const platform = process.platform;
+  if (platform === "darwin") {
+    const r = spawnSync("open", [url], { encoding: "utf8" });
+    if (r.status !== 0) {
+      return { ok: false, message: r.stderr?.trim() || "Could not open the app" };
+    }
+    return { ok: true, message: `Opened ${target === "codex" ? "Codex" : "Claude"}` };
+  }
+  if (platform === "win32") {
+    try {
+      const child = spawn2("cmd.exe", ["/c", "start", "", url], { detached: true, stdio: "ignore" });
+      child.unref();
+      return { ok: true, message: `Opened ${target === "codex" ? "Codex" : "Claude"}` };
+    } catch (e) {
+      return { ok: false, message: e?.message || "Could not open the app" };
+    }
+  }
+  try {
+    const child = spawn2("xdg-open", [url], { detached: true, stdio: "ignore" });
+    child.unref();
+    return { ok: true, message: `Opened ${target === "codex" ? "Codex" : "Claude"}` };
+  } catch (e) {
+    return { ok: false, message: e?.message || "Could not open the app" };
+  }
 }
 
 // src/api.ts
@@ -2102,6 +2203,8 @@ async function switchTo(sourcePath, target, cwd) {
 export {
   AGENTS,
   discoverAll,
+  openInApp,
+  openInTerminal,
   previewSession,
   switchSession,
   switchTo

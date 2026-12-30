@@ -1900,7 +1900,7 @@ function registerClaudeDesktopSession(rec) {
   };
   const file = path6.join(registry.dir, `${localId}.json`);
   writeAtomicNoOverwrite(file, JSON.stringify(record) + "\n");
-  return file;
+  return { file, sessionId: localId };
 }
 
 // src/store.ts
@@ -2028,6 +2028,7 @@ async function switchSession(arg, target, opts = {}) {
   writeAtomicNoOverwrite(targetPath, bytes);
   let codexIndexed;
   let claudeDesktopRecord;
+  let claudeLocalSessionId;
   if (target === "codex") {
     const bin = findCodexBinary();
     if (!bin) codexIndexed = "no-codex-binary";
@@ -2039,7 +2040,7 @@ async function switchSession(arg, target, opts = {}) {
     )?.text;
     const title = (session.title || firstUserText || "Untitled").replace(/\s+/g, " ").trim().slice(0, 80);
     const completedTurns = session.events.filter((e) => e.kind === "message" && e.role === "user").length;
-    claudeDesktopRecord = registerClaudeDesktopSession({
+    const reg = registerClaudeDesktopSession({
       cliSessionId: canonicalId,
       cwd,
       title,
@@ -2048,6 +2049,8 @@ async function switchSession(arg, target, opts = {}) {
       lastActivityAtMs: msTimes[msTimes.length - 1] ?? Date.parse(timestamp),
       completedTurns: Math.max(completedTurns, 1)
     });
+    claudeDesktopRecord = reg?.file;
+    claudeLocalSessionId = reg?.sessionId;
   }
   return {
     canonicalId,
@@ -2063,7 +2066,8 @@ async function switchSession(arg, target, opts = {}) {
     sourceCliVersion: session.cliVersion,
     pinnedTargetVersion,
     ...codexIndexed ? { codexIndexed } : {},
-    ...claudeDesktopRecord ? { claudeDesktopRecord } : {}
+    ...claudeDesktopRecord ? { claudeDesktopRecord } : {},
+    ...claudeLocalSessionId ? { claudeLocalSessionId } : {}
   };
 }
 

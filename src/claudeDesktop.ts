@@ -91,7 +91,7 @@ export interface ClaudeDesktopRecord {
   completedTurns: number;
 }
 
-export function registerClaudeDesktopSession(rec: ClaudeDesktopRecord): string | undefined {
+export function registerClaudeDesktopSession(rec: ClaudeDesktopRecord): { file: string; sessionId: string } | undefined {
   const registry = findRegistry();
   if (!registry) return undefined;
   const now = Date.now();
@@ -131,5 +131,5 @@ export function registerClaudeDesktopSession(rec: ClaudeDesktopRecord): string |
   };
   const file = path.join(registry.dir, `${localId}.json`);
   writeAtomicNoOverwrite(file, JSON.stringify(record) + "\n");
-  return file;
+  return { file, sessionId: localId };
 }
