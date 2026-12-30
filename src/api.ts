@@ -30,6 +30,9 @@ export interface PreviewEvent {
   isError?: boolean;
   /** Parallel tool calls made in one assistant step share this group id. */
   groupId?: string;
+  /** Inline image (context event) or images embedded in a tool result. */
+  imageUrl?: string;
+  imageUrls?: string[];
 }
 
 export interface SessionPreview {
@@ -55,7 +58,23 @@ function toPreviewEvent(e: Event): PreviewEvent | undefined {
     return { kind: "tool_call", toolName: e.toolName ?? "tool", ts: e.timestamp, ...(gid ? { groupId: gid } : {}) };
   }
   if (e.kind === "tool_result") {
-    return { kind: "tool_result", ts: e.timestamp, isError: e.payload.is_error === true };
+    const blocks = Array.isArray(e.payload.content_blocks) ? e.payload.content_blocks : [];
+    const imageUrls = blocks
+      .filter((b: any) => b && b.type === "image" && typeof b.image_url === "string")
+      .map((b: any) => b.image_url as string);
+    return {
+      kind: "tool_result",
+      ts: e.timestamp,
+      isError: e.payload.is_error === true,
+      ...(imageUrls.length ? { imageUrls } : {}),
+    };
+  }
+  if (
+    e.kind === "context" &&
+    e.payload.block_type === "image" &&
+    typeof e.payload.image_url === "string"
+  ) {
+    return { kind: "image", role: e.role, imageUrl: e.payload.image_url, ts: e.timestamp };
   }
   return undefined;
 }

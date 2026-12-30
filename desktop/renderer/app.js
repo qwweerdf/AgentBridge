@@ -159,6 +159,74 @@ function mdHtml(text) {
   return `<p>${esc(text)}</p>`;
 }
 
+const FILE_EXT =
+  "md|markdown|ts|tsx|js|jsx|mjs|cjs|json|jsonl|py|rs|go|rb|java|kt|swift|css|scss|html|vue|yml|yaml|toml|ini|sh|bash|zsh|ps1|bat|cmd|txt|sql|png|jpe?g|gif|webp|svg|pdf|zip|tar|gz|zst|log|lock|sqlite|db|xml|csv|env|plist|dmg|exe|mp4|mp3|wav";
+const FILE_RE = new RegExp(
+  `(?:~|\\.{1,2})?\\/[\\w.@~+-]+(?:\\/[\\w.@~+-]+)*\\.[A-Za-z0-9]{1,8}|[A-Za-z]:\\\\[^\\s，。）)]+|[\\w.@-]+\\/[\\w.@./-]*\\.(?:${FILE_EXT})\\b|\\b[\\w.@-]+\\.(?:${FILE_EXT})\\b`,
+  "g",
+);
+
+function fileSpan(path) {
+  const span = document.createElement("span");
+  span.className = "file-ref";
+  span.dataset.path = path;
+  span.textContent = path;
+  return span;
+}
+
+/** Wrap file-like tokens inside a text node container with highlighted .file-ref spans. */
+function enhanceFiles(root) {
+  if (!root) return;
+  // links: show their target path on hover
+  root.querySelectorAll("a[href]").forEach((a) => {
+    const href = a.getAttribute("href") || "";
+    if (/^https?:/i.test(href) || href.startsWith("#") || href.startsWith("mailto:")) return;
+    a.classList.add("file-ref");
+    a.dataset.path = href;
+    a.removeAttribute("href");
+  });
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+    acceptNode(node) {
+      const parent = node.parentElement;
+      if (!parent) return NodeFilter.FILTER_REJECT;
+      if (parent.closest("pre, a.file-ref")) return NodeFilter.FILTER_REJECT;
+      return NodeFilter.FILTER_ACCEPT;
+    },
+  });
+  const textNodes = [];
+  while (walker.nextNode()) textNodes.push(walker.currentNode);
+  const URL_RE = /https?:\/\/[^\s)\]]+/g;
+  const highlightChunk = (text, frag) => {
+    FILE_RE.lastIndex = 0;
+    let last = 0;
+    let m;
+    while ((m = FILE_RE.exec(text))) {
+      if (m.index > last) frag.appendChild(document.createTextNode(text.slice(last, m.index)));
+      frag.appendChild(fileSpan(m[0]));
+      last = m.index + m[0].length;
+    }
+    if (last < text.length) frag.appendChild(document.createTextNode(text.slice(last)));
+  };
+  for (const node of textNodes) {
+    const text = node.nodeValue || "";
+    if (!text) continue;
+    FILE_RE.lastIndex = 0;
+    if (!FILE_RE.test(text)) continue;
+    const frag = document.createDocumentFragment();
+    // never highlight inside URLs
+    let pos = 0;
+    let u;
+    URL_RE.lastIndex = 0;
+    while ((u = URL_RE.exec(text))) {
+      if (u.index > pos) highlightChunk(text.slice(pos, u.index), frag);
+      frag.appendChild(document.createTextNode(u[0]));
+      pos = u.index + u[0].length;
+    }
+    if (pos < text.length) highlightChunk(text.slice(pos), frag);
+    node.parentNode.replaceChild(frag, node);
+  }
+}
+
 function fmtDate(iso) {
   if (!iso) return "";
   const d = new Date(iso);
@@ -283,6 +351,17 @@ function buildBlocks(events) {
       turn = { items: [] };
       continue;
     }
+    if (ev.kind === "image") {
+      const lastOut = out[out.length - 1];
+      const atTurnStart = !turn || turn.items.length === 0;
+      if (ev.role === "user" && lastOut && lastOut.type === "message" && lastOut.role === "user" && atTurnStart) {
+        (lastOut.images || (lastOut.images = [])).push(ev.imageUrl);
+      } else {
+        if (!turn) turn = { items: [] };
+        turn.items.push({ kind: "image", url: ev.imageUrl, ts: ev.ts });
+      }
+      continue;
+    }
     if (!turn) turn = { items: [] };
     if (ev.kind === "tool_call") {
       turn.items.push({
@@ -292,12 +371,14 @@ function buildBlocks(events) {
         isError: false,
         ts: ev.ts,
         group: ev.groupId || null,
+        images: [],
       });
     } else if (ev.kind === "tool_result") {
       const tool = [...turn.items].reverse().find((it) => it.kind === "tool" && !it.hasResult);
       if (tool) {
         tool.hasResult = true;
         tool.isError = !!ev.isError;
+        if (Array.isArray(ev.imageUrls)) tool.images.push(...ev.imageUrls);
       }
     } else if (ev.kind === "message") {
       if (ev.text && ev.text.trim()) turn.items.push({ kind: "assistant", text: ev.text, ts: ev.ts });
@@ -316,10 +397,16 @@ function renderWorkedBlock(b) {
   const meta = [dur, toolCount].filter(Boolean).join(" / ");
 
   const CHEV = `<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6.5L8 10.5L12 6.5"/></svg>`;
-  const toolRow = (it) =>
-    `<div class="work-item"><i class="ph ph-wrench"></i><span class="mono">${esc(it.name)}</span>${
+  const imgHtml = (url, cls = "chat-img") =>
+    typeof url === "string" && (url.startsWith("data:image/") || /^https?:\/\//.test(url))
+      ? `<img class="${cls}" src="${esc(url)}" loading="lazy" alt="" />`
+      : "";
+  const toolRow = (it) => {
+    const imgs = (it.images || []).map((u) => imgHtml(u)).filter(Boolean);
+    return `<div class="work-item"><i class="ph ph-wrench"></i><span class="mono">${esc(it.name)}</span>${
       it.isError ? `<span class="err">failed</span>` : ""
-    }</div>`;
+    }</div>${imgs.length ? `<div class="work-img-row">${imgs.join("")}</div>` : ""}`;
+  };
 
   // Group consecutive tool calls made in the same step (same timestamp) into a
   // nested collapsible batch when there is more than one tool.
@@ -336,6 +423,10 @@ function renderWorkedBlock(b) {
         parts.push({ type: "tools", tools: batch });
       }
       batch.push(it);
+    } else if (it.kind === "image") {
+      batch = null;
+      batchKey = null;
+      parts.push({ type: "image", url: it.url });
     } else {
       batch = null;
       batchKey = null;
@@ -344,7 +435,11 @@ function renderWorkedBlock(b) {
   }
   const body = parts
     .map((p) => {
-      if (p.type === "text") return `<div class="work-text md">${mdHtml(p.text)}</div>`;
+      if (p.type === "image") {
+        const img = imgHtml(p.url);
+        return img ? `<div class="work-img-row">${img}</div>` : "";
+      }
+      if (p.type === "text") return `<div class="work-text md clamped">${mdHtml(p.text)}</div>`;
       if (p.tools.length === 1) return toolRow(p.tools[0]);
       return `<div class="t-acc work-tools" data-open="false">
         <button class="t-acc-head small" aria-expanded="false">
@@ -370,7 +465,13 @@ function renderWorkedBlock(b) {
 function renderBlock(b) {
   if (b.type === "worked") return renderWorkedBlock(b);
   if (b.role === "user") {
-    return `<div class="msg user"><div class="bubble">${esc(b.text)}</div></div>`;
+    const imgs = (b.images || [])
+      .filter((u) => typeof u === "string" && (u.startsWith("data:image/") || /^https?:\/\//.test(u)))
+      .map((u) => `<img class="chat-img" src="${esc(u)}" loading="lazy" alt="" />`)
+      .join("");
+    return `<div class="msg user"><div class="user-col"><div class="bubble">${b.text ? esc(b.text) : ""}</div>${
+      imgs ? `<div class="msg-images">${imgs}</div>` : ""
+    }</div></div>`;
   }
   return `<div class="msg assistant"><div class="md clamped">${mdHtml(b.text)}</div></div>`;
 }
@@ -464,6 +565,7 @@ function renderContent() {
     <div class="chat-meta">${metaParts}</div>
     ${body || `<div class="list-empty">${esc(t("noMessages"))}</div>`}
   </div>`;
+  el.querySelectorAll(".md, .bubble").forEach((node) => enhanceFiles(node));
   setupClamps(el);
   el.scrollTop = el.scrollHeight;
 }
@@ -730,6 +832,33 @@ document.addEventListener("click", async (e) => {
   if (sessionBtn) {
     chooseSession(sessionBtn.dataset.path);
   }
+});
+
+const fileTip = $("#file-tip");
+function placeTip(e) {
+  const pad = 12;
+  const w = fileTip.offsetWidth;
+  const h = fileTip.offsetHeight;
+  let x = e.clientX + 12;
+  let y = e.clientY + 16;
+  if (x + w > window.innerWidth - pad) x = window.innerWidth - w - pad;
+  if (y + h > window.innerHeight - pad) y = e.clientY - h - 10;
+  fileTip.style.left = `${Math.max(pad, x)}px`;
+  fileTip.style.top = `${Math.max(pad, y)}px`;
+}
+document.addEventListener("mouseover", (e) => {
+  const el = e.target.closest && e.target.closest(".file-ref");
+  if (!el) return;
+  fileTip.textContent = el.dataset.path || "";
+  fileTip.hidden = false;
+  placeTip(e);
+});
+document.addEventListener("mousemove", (e) => {
+  if (!fileTip.hidden) placeTip(e);
+});
+document.addEventListener("mouseout", (e) => {
+  const el = e.target.closest && e.target.closest(".file-ref");
+  if (el) fileTip.hidden = true;
 });
 
 document.addEventListener("keydown", (e) => {
