@@ -594,6 +594,20 @@ body.darwin .side-head { padding-left: 84px; }
     filter var(--toast-open) var(--ease-out);
 }
 
+
+/* worked block: intermediate assistant markdown inside the accordion */
+.work-text { padding: 6px 0 12px; font-size: 13.5px; }
+.work-text.md { line-height: 1.6; color: #dcdce0; }
+.work-text .work-body { margin-top: 4px; }
+
+.foot-right { display: inline-flex; align-items: center; gap: 8px; }
+.lang-btn {
+  border: 1px solid var(--border); background: transparent; color: var(--muted);
+  font-size: 10.5px; line-height: 1; padding: 3px 6px; border-radius: 6px; cursor: pointer;
+  transition: color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
+}
+.lang-btn:hover { color: var(--text); border-color: var(--border-strong); }
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.001ms !important;
