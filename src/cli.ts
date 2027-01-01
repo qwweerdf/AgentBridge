@@ -5,6 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { findCodexBinary } from "./codexIndex.ts";
+import { findOpencodeBinary } from "./opencode.ts";
 import { discoverAll, type DiscoveredSession } from "./discovery.ts";
 import { switchSession } from "./migrate.ts";
 import { MigrateError, type AgentFormat } from "./model.ts";
@@ -29,7 +30,7 @@ const HELP = `bridge — move sessions between Claude Code and Codex
 
 Usage:
   bridge list [--json]
-  bridge switch <session-id | id-prefix | path> --to <claude|codex> [--cwd <dir>] [--json]
+  bridge switch <session-id | id-prefix | path> --to <claude|codex|opencode> [--cwd <dir>] [--json]
   bridge --help
 
 How it works:
@@ -90,8 +91,8 @@ async function main(): Promise<void> {
     const arg = positionals[1];
     if (!arg) throw new MigrateError("switch needs a session id, id prefix, or file path");
     const target = values.to;
-    if (target !== "claude" && target !== "codex") {
-      throw new MigrateError("--to must be claude or codex");
+    if (target !== "claude" && target !== "codex" && target !== "opencode") {
+      throw new MigrateError("--to must be claude, codex or opencode");
     }
     const result = await switchSession(arg, target as AgentFormat, { cwd: values.cwd });
     if (values.json) {
@@ -127,12 +128,26 @@ async function main(): Promise<void> {
       );
     }
     console.log(`\nContinue in ${result.target}:`);
-    const resumeBin = result.target === "codex" ? findCodexBinary() : hasBinary("claude") ? "claude" : undefined;
+    const resumeBin =
+      result.target === "codex"
+        ? findCodexBinary()
+        : result.target === "opencode"
+          ? findOpencodeBinary()
+          : hasBinary("claude")
+            ? "claude"
+            : undefined;
     if (resumeBin) {
-      const bin = resumeBin === "codex" || resumeBin === "claude" ? resumeBin : JSON.stringify(resumeBin);
-      console.log(`  cd ${JSON.stringify(result.cwd)} && ${bin} ${result.resumeCommand.split(" ").slice(1).join(" ")}`);
+      const bin =
+        resumeBin === "codex" || resumeBin === "claude" || resumeBin === "opencode"
+          ? resumeBin
+          : JSON.stringify(resumeBin);
+      const args = result.resumeCommand.split(" ").slice(1).join(" ");
+      console.log(`  cd ${JSON.stringify(result.cwd)} && ${bin} ${args}`);
       if (result.target === "codex" && !hasBinary("codex")) {
         console.log(`  (using the codex CLI bundled with the Codex app)`);
+      }
+      if (result.target === "opencode" && !hasBinary("opencode")) {
+        console.log(`  (using the opencode CLI bundled with the OpenCode app)`);
       }
     } else if (result.target === "codex") {
       console.log(`  Restart the Codex app; the session should appear in the sidebar (${result.canonicalId}).`);

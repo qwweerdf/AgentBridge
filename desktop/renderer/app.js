@@ -13,10 +13,10 @@ const STRINGS = {
     noTitle: "(no title)",
     noMatches: "No matching sessions",
     noSessions: "No sessions found",
-    footAgents: "Claude Code + Codex",
+    footAgents: "Claude, Codex, OpenCode",
     footLocal: "Local only",
     emptyTitle: "Select a session",
-    emptyBody: "Pick a Claude Code or Codex conversation from the sidebar to preview it and switch it to the other agent.",
+    emptyBody: "Pick a conversation from the sidebar to preview it and switch it to another agent.",
     metaMessages: "{n} messages",
     metaToolCalls: "{n} tool calls",
     worked: "Worked",
@@ -26,6 +26,7 @@ const STRINGS = {
     showMore: "Show more",
     showLess: "Show less",
     switchTo: "Switch to {agent}",
+    switchGeneric: "Switch…",
     switchTitle: "Switch session",
     from: "From",
     to: "To",
@@ -68,10 +69,10 @@ const STRINGS = {
     noTitle: "(无标题)",
     noMatches: "没有匹配的会话",
     noSessions: "未找到会话",
-    footAgents: "Claude Code + Codex",
+    footAgents: "Claude / Codex / OpenCode",
     footLocal: "仅本地",
     emptyTitle: "选择一个会话",
-    emptyBody: "从左侧选一条 Claude Code 或 Codex 会话，预览后一键切换到另一个 agent。",
+    emptyBody: "从左侧选一条会话，预览后一键切换到其他 agent。",
     metaMessages: "{n} 条消息",
     metaToolCalls: "{n} 次工具调用",
     worked: "Worked",
@@ -81,6 +82,7 @@ const STRINGS = {
     showMore: "展开",
     showLess: "收起",
     switchTo: "切换到 {agent}",
+    switchGeneric: "切换…",
     switchTitle: "切换会话",
     from: "从",
     to: "到",
@@ -502,7 +504,8 @@ function renderTopbar() {
     bar.innerHTML = `<div class="topbar-left"></div><div class="topbar-actions"></div>`;
     return;
   }
-  const target = targetsFor(s)[0];
+  const targets = targetsFor(s);
+  const label = targets.length > 1 ? t("switchGeneric") : t("switchTo", { agent: targets[0]?.short || "" });
   const title = state.preview.title || s.title || t("noTitle");
   bar.innerHTML = `
     <div class="topbar-left">
@@ -512,8 +515,8 @@ function renderTopbar() {
     </div>
     <div class="topbar-actions">
       ${
-        target
-          ? `<button class="btn-primary" id="switch-btn"><span class="t-text-swap">${esc(t("switchTo", { agent: target.short }))}</span></button>`
+        targets.length
+          ? `<button class="btn-primary" id="switch-btn"><span class="t-text-swap">${esc(label)}</span></button>`
           : ""
       }
     </div>`;
@@ -651,8 +654,8 @@ function renderModal() {
       <div class="fields-card">
         <div class="kv">
           <div class="k">${esc(t("newId"))}</div>
-          <div class="v"><code>${esc(r.canonicalId)}</code>
-            <button class="copy-btn" data-copy="${esc(r.canonicalId)}" title="Copy"><i class="ph ph-copy"></i></button></div>
+          <div class="v"><code>${esc(r.targetSessionId || r.canonicalId)}</code>
+            <button class="copy-btn" data-copy="${esc(r.targetSessionId || r.canonicalId)}" title="Copy"><i class="ph ph-copy"></i></button></div>
         </div>
         <div class="kv">
           <div class="k">${esc(t("resumeCmd"))}</div>
@@ -676,6 +679,16 @@ function renderModal() {
         <button class="btn-ghost" data-modal-close>${esc(t("done"))}</button>
       </div>`;
   } else {
+    const targets = targetsFor(s);
+    const pickerHtml =
+      targets.length > 1
+        ? `<div class="target-picker" role="radiogroup">${targets
+            .map(
+              (x) =>
+                `<button class="target-opt ${m.target.id === x.id ? "active" : ""}" data-pick-target="${x.id}"><span class="agent-dot ${x.id}"></span>${esc(x.label)}</button>`,
+            )
+            .join("")}</div>`
+        : "";
     const statusHtml = m.error
       ? `<div class="result-status fail"><i class="ph ph-warning-circle"></i>${esc(m.error)}</div>`
       : "";
@@ -701,6 +714,7 @@ function renderModal() {
           <span class="txt"><div class="lbl">${esc(t("to"))}</div><div class="val">${esc(to.label)}</div></span>
         </div>
       </div>
+      ${pickerHtml}
       <div class="field">
         <label for="modal-cwd">${esc(t("workingDir"))}</label>
         <input id="modal-cwd" type="text" value="${esc(m.cwd)}" spellcheck="false" autocomplete="off" />
@@ -770,6 +784,13 @@ document.addEventListener("click", async (e) => {
     await confirmSwitch();
     return;
   }
+  const pickTarget = target.closest("[data-pick-target]");
+  if (pickTarget && state.modal) {
+    state.modal.target = agentOf(pickTarget.dataset.pickTarget);
+    state.modal.error = null;
+    renderModal();
+    return;
+  }
   const fileRef = target.closest(".file-ref");
   if (fileRef) {
     fileTip.hidden = true;
@@ -787,7 +808,7 @@ document.addEventListener("click", async (e) => {
   if (openAppBtn) {
     const r = state.modal?.result;
     if (!r) return;
-    const res = await api.openApp(r.target, r.canonicalId, r.claudeLocalSessionId);
+    const res = await api.openApp(r.target, r.targetSessionId || r.canonicalId, r.claudeLocalSessionId);
     const agent = agentOf(r.target);
     showToast(res.ok ? t("openedApp", { agent: agent.short }) : res.message || t("couldNotOpenApp"));
     return;
@@ -796,7 +817,7 @@ document.addEventListener("click", async (e) => {
   if (openTermBtn) {
     const r = state.modal?.result;
     if (!r) return;
-    const res = await api.openTerminal(r.target, r.canonicalId, r.cwd);
+    const res = await api.openTerminal(r.target, r.targetSessionId || r.canonicalId, r.cwd);
     showToast(res.ok ? t("openedTerminal") : res.message || t("couldNotOpenTerminal"));
     return;
   }

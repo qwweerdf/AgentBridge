@@ -19,6 +19,7 @@ export interface AgentInfo {
 export const AGENTS: AgentInfo[] = [
   { id: "claude", label: "Claude Code", short: "Claude" },
   { id: "codex", label: "Codex", short: "Codex" },
+  { id: "opencode", label: "OpenCode", short: "OpenCode" },
 ];
 
 export interface PreviewEvent {

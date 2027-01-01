@@ -3,6 +3,7 @@
 
 import { spawn, spawnSync } from "node:child_process";
 import { findCodexBinary } from "./codexIndex.ts";
+import { findOpencodeBinary } from "./opencode.ts";
 import type { AgentFormat } from "./model.ts";
 
 export interface OpenResult {
@@ -20,6 +21,13 @@ function winQuote(s: string): string {
 
 function resumeCommand(target: AgentFormat, sessionId: string, platform: NodeJS.Platform): string {
   if (target === "claude") return `claude --resume ${sessionId}`;
+  if (target === "opencode") {
+    const bin = findOpencodeBinary();
+    if (!bin) return `opencode --session ${sessionId}`;
+    return platform === "win32"
+      ? `${winQuote(bin)} --session ${sessionId}`
+      : `${shQuote(bin)} --session ${sessionId}`;
+  }
   const bin = findCodexBinary();
   if (!bin) return `codex resume ${sessionId}`;
   return platform === "win32"
@@ -86,6 +94,24 @@ export function openInTerminal(target: AgentFormat, sessionId: string, cwd: stri
  * - Claude desktop: claude://code/continue?session=<local_...> (the registry session id we wrote)
  */
 export function openInApp(target: AgentFormat, sessionId: string, claudeLocalSessionId?: string): OpenResult {
+  if (target === "opencode") {
+    const plat = process.platform;
+    if (plat === "darwin") {
+      const r = spawnSync("open", ["-a", "OpenCode"], { encoding: "utf8" });
+      if (r.status !== 0) return { ok: false, message: r.stderr?.trim() || "Could not open OpenCode" };
+      return { ok: true, message: "Opened OpenCode" };
+    }
+    try {
+      const child =
+        plat === "win32"
+          ? spawn("cmd.exe", ["/c", "start", "", "opencode://"], { detached: true, stdio: "ignore" })
+          : spawn("xdg-open", ["opencode://"], { detached: true, stdio: "ignore" });
+      child.unref();
+      return { ok: true, message: "Opened OpenCode" };
+    } catch (e: any) {
+      return { ok: false, message: e?.message || "Could not open OpenCode" };
+    }
+  }
   let url: string;
   if (target === "codex") {
     url = `codex://threads/${encodeURIComponent(sessionId)}`;

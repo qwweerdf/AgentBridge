@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 
 // src/cli.ts
-import fs7 from "node:fs";
-import path9 from "node:path";
+import fs8 from "node:fs";
+import path10 from "node:path";
 import { parseArgs } from "node:util";
 
 // src/codexIndex.ts
@@ -96,225 +96,13 @@ function reindexCodexThreads(bin, timeoutMs = 15e3) {
   });
 }
 
-// src/discovery.ts
+// src/opencode.ts
+import { spawnSync } from "node:child_process";
+import { createHash, randomBytes, randomInt } from "node:crypto";
 import fs2 from "node:fs";
 import { createRequire } from "node:module";
 import os2 from "node:os";
 import path2 from "node:path";
-import zlib from "node:zlib";
-function claudeHome() {
-  return process.env.CLAUDE_CONFIG_DIR || path2.join(os2.homedir(), ".claude");
-}
-function codexHome() {
-  return process.env.CODEX_HOME || path2.join(os2.homedir(), ".codex");
-}
-function safeReaddir(dir) {
-  try {
-    return fs2.readdirSync(dir, { withFileTypes: true });
-  } catch {
-    return [];
-  }
-}
-var BOILERPLATE_PREFIXES = [
-  "<environment_context",
-  "<app-context",
-  "<user_instructions",
-  "<command-name",
-  "<local-command",
-  "<system-reminder"
-];
-function isBoilerplate(text) {
-  const t = text.trimStart();
-  return BOILERPLATE_PREFIXES.some((p) => t.startsWith(p));
-}
-function contentToText(content) {
-  if (typeof content === "string") return content;
-  if (Array.isArray(content)) {
-    return content.map((b) => typeof b === "string" ? b : b && typeof b.text === "string" ? b.text : "").filter(Boolean).join("\n");
-  }
-  return "";
-}
-function feedLine(meta, line) {
-  const trimmed = line.trim();
-  if (!trimmed) return;
-  let value;
-  try {
-    value = JSON.parse(trimmed);
-  } catch {
-    return;
-  }
-  if (!value || typeof value !== "object") return;
-  if (typeof value.sessionId === "string" && !meta.sessionId) meta.sessionId = value.sessionId;
-  if (typeof value.cwd === "string" && !meta.cwd) meta.cwd = value.cwd;
-  const payload = value.payload && typeof value.payload === "object" ? value.payload : {};
-  if (value.type === "session_meta") {
-    const sid = payload.session_id || payload.id;
-    if (typeof sid === "string" && !meta.sessionId) meta.sessionId = sid;
-    if (typeof payload.cwd === "string" && !meta.cwd) meta.cwd = payload.cwd;
-  }
-  if (value.type === "custom-title" && typeof value.customTitle === "string") {
-    meta.title = value.customTitle;
-  }
-  if (value.type === "ai-title" && typeof value.aiTitle === "string") {
-    meta.title = meta.title || value.aiTitle;
-  }
-  if (value.type === "event_msg" && payload.type === "thread_name_updated") {
-    meta.title = payload.thread_name || payload.name || meta.title;
-  }
-  if (!meta.firstUser) {
-    let text = "";
-    if ((value.type === "user" || value.type === "assistant") && value.type === "user") {
-      text = contentToText(value.message?.content);
-    } else if (value.type === "event_msg" && payload.type === "user_message") {
-      text = typeof payload.message === "string" ? payload.message : "";
-    } else if (value.type === "event_msg" && payload.type === "item_completed" && payload.item?.type === "UserMessage") {
-      text = contentToText(payload.item.content);
-    } else if (value.type === "response_item" && payload.type === "message" && payload.role === "user") {
-      text = contentToText(payload.content);
-    }
-    if (text.trim() && !isBoilerplate(text)) meta.firstUser = text.trim();
-  }
-}
-function readWindow(file, start, length) {
-  const fd = fs2.openSync(file, "r");
-  try {
-    const buf = Buffer.alloc(length);
-    const n = fs2.readSync(fd, buf, 0, length, start);
-    return buf.subarray(0, n).toString("utf8");
-  } finally {
-    fs2.closeSync(fd);
-  }
-}
-function peekMeta(file) {
-  const meta = {};
-  let head = "";
-  let tail = "";
-  try {
-    if (file.endsWith(".jsonl.zst")) {
-      const text = zlib.zstdDecompressSync(fs2.readFileSync(file)).toString("utf8");
-      head = text;
-    } else {
-      const size = fs2.statSync(file).size;
-      const headLen = Math.min(size, 128 * 1024);
-      head = readWindow(file, 0, headLen);
-      if (file.includes(`${path2.sep}projects${path2.sep}`) && size > headLen) {
-        const tailLen = Math.min(size, 32 * 1024);
-        tail = readWindow(file, size - tailLen, tailLen);
-        const nl = tail.indexOf("\n");
-        if (nl >= 0) tail = tail.slice(nl + 1);
-      }
-    }
-  } catch {
-    return meta;
-  }
-  for (const line of head.split("\n")) feedLine(meta, line);
-  if (tail) for (const line of tail.split("\n")) feedLine(meta, line);
-  return meta;
-}
-function loadCodexTitles() {
-  const out = /* @__PURE__ */ new Map();
-  let DatabaseSync;
-  const origEmit = process.emitWarning;
-  try {
-    process.emitWarning = (() => {
-    });
-    DatabaseSync = createRequire(import.meta.url)("node:sqlite").DatabaseSync;
-  } catch {
-    return out;
-  } finally {
-    process.emitWarning = origEmit;
-  }
-  const read = (dbPath, sql) => {
-    try {
-      const db = new DatabaseSync(dbPath, { readOnly: true });
-      try {
-        for (const row of db.prepare(sql).all()) {
-          if (row.id && typeof row.title === "string" && row.title) out.set(row.id, row.title);
-        }
-      } finally {
-        db.close();
-      }
-    } catch {
-    }
-  };
-  read(path2.join(codexHome(), "state_5.sqlite"), "select id, title from threads");
-  read(
-    path2.join(codexHome(), "sqlite", "codex.db"),
-    "select thread_id as id, display_title as title from local_thread_catalog where host_id = 'local'"
-  );
-  return out;
-}
-function shortTitle(text) {
-  const oneLine = text.replace(/\s+/g, " ").trim();
-  return oneLine.length > 60 ? oneLine.slice(0, 60) + "\u2026" : oneLine;
-}
-function listClaudeSessions() {
-  const projectsDir = path2.join(claudeHome(), "projects");
-  const out = [];
-  for (const project of safeReaddir(projectsDir)) {
-    if (!project.isDirectory()) continue;
-    const dir = path2.join(projectsDir, project.name);
-    for (const entry of safeReaddir(dir)) {
-      if (!entry.isFile() || !entry.name.endsWith(".jsonl")) continue;
-      const file = path2.join(dir, entry.name);
-      const st = fs2.statSync(file);
-      const meta = peekMeta(file);
-      out.push({
-        format: "claude",
-        path: file,
-        sessionId: meta.sessionId || entry.name.replace(/\.jsonl$/, ""),
-        size: st.size,
-        mtimeMs: st.mtimeMs,
-        cwd: meta.cwd,
-        title: meta.title || (meta.firstUser ? shortTitle(meta.firstUser) : void 0),
-        mtime: new Date(st.mtimeMs).toISOString()
-      });
-    }
-  }
-  return out;
-}
-function listCodexSessions() {
-  const sessionsDir = path2.join(codexHome(), "sessions");
-  const titles = loadCodexTitles();
-  const out = [];
-  const walk = (dir) => {
-    for (const entry of safeReaddir(dir)) {
-      const full = path2.join(dir, entry.name);
-      if (entry.isDirectory()) walk(full);
-      else if (entry.isFile() && (entry.name.endsWith(".jsonl") || entry.name.endsWith(".jsonl.zst"))) {
-        const st = fs2.statSync(full);
-        const meta = peekMeta(full);
-        const fromName = entry.name.match(/-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl(\.zst)?$/i);
-        const sessionId = meta.sessionId || (fromName ? fromName[1] : entry.name.replace(/\.jsonl(\.zst)?$/, ""));
-        out.push({
-          format: "codex",
-          path: full,
-          sessionId,
-          size: st.size,
-          mtimeMs: st.mtimeMs,
-          cwd: meta.cwd,
-          // desktop title (what the Codex app sidebar shows) first, then rollout title / first user message
-          title: titles.get(sessionId) || meta.title || (meta.firstUser ? shortTitle(meta.firstUser) : void 0),
-          mtime: new Date(st.mtimeMs).toISOString()
-        });
-      }
-    }
-  };
-  walk(sessionsDir);
-  return out;
-}
-function discoverAll() {
-  return [...listClaudeSessions(), ...listCodexSessions()].sort((a, b) => b.mtimeMs - a.mtimeMs);
-}
-
-// src/migrate.ts
-import { randomUUID as randomUUID4 } from "node:crypto";
-import fs6 from "node:fs";
-import path8 from "node:path";
-
-// src/claude.ts
-import { randomUUID } from "node:crypto";
-import path4 from "node:path";
 
 // src/common.ts
 var PORTABLE_IMAGE_MEDIA_TYPES = /* @__PURE__ */ new Set(["image/gif", "image/jpeg", "image/png", "image/webp"]);
@@ -391,24 +179,693 @@ function utcNow() {
   return (/* @__PURE__ */ new Date()).toISOString();
 }
 
-// src/jsonl.ts
-import { createHash, randomBytes } from "node:crypto";
-import fs3 from "node:fs";
-import path3 from "node:path";
-import zlib2 from "node:zlib";
-
 // src/model.ts
 var MigrateError = class extends Error {
 };
 
+// src/opencode.ts
+function opencodeDataDir() {
+  const home = os2.homedir();
+  const candidates = [];
+  if (process.env.OPENCODE_DATA_HOME) candidates.push(process.env.OPENCODE_DATA_HOME);
+  if (process.env.XDG_DATA_HOME) candidates.push(path2.join(process.env.XDG_DATA_HOME, "opencode"));
+  if (process.platform === "win32") {
+    if (process.env.LOCALAPPDATA) candidates.push(path2.join(process.env.LOCALAPPDATA, "opencode"));
+    candidates.push(path2.join(home, ".local", "share", "opencode"));
+  } else {
+    candidates.push(path2.join(home, ".local", "share", "opencode"));
+  }
+  for (const c of candidates) {
+    if (fs2.existsSync(path2.join(c, "opencode.db"))) return c;
+  }
+  return candidates[0];
+}
+function opencodeDbPath() {
+  if (process.env.OPENCODE_DB) return process.env.OPENCODE_DB;
+  return path2.join(opencodeDataDir(), "opencode.db");
+}
+function findOpencodeBinary() {
+  if (process.env.OPENCODE_BIN && fs2.existsSync(process.env.OPENCODE_BIN)) return process.env.OPENCODE_BIN;
+  const exts = process.platform === "win32" ? [".exe", ".cmd", ""] : [""];
+  for (const dir of (process.env.PATH ?? "").split(path2.delimiter)) {
+    for (const ext of exts) {
+      const p = path2.join(dir, "opencode" + ext);
+      try {
+        fs2.accessSync(p, fs2.constants.X_OK);
+        return p;
+      } catch {
+      }
+    }
+  }
+  const home = os2.homedir();
+  const bundled = [];
+  if (process.platform === "darwin") {
+    bundled.push("/Applications/OpenCode.app/Contents/Resources/opencode-cli");
+    bundled.push(path2.join(home, "Applications", "OpenCode.app", "Contents", "Resources", "opencode-cli"));
+  } else if (process.platform === "win32") {
+    const local = process.env.LOCALAPPDATA || path2.join(home, "AppData", "Local");
+    bundled.push(path2.join(local, "Programs", "OpenCode", "opencode-cli.exe"));
+    bundled.push(path2.join(local, "Programs", "OpenCode", "opencode.exe"));
+  }
+  for (const p of bundled) {
+    try {
+      fs2.accessSync(p, fs2.constants.X_OK);
+      return p;
+    } catch {
+    }
+  }
+  return void 0;
+}
+function openDb(readOnly) {
+  let DatabaseSync;
+  const origEmit = process.emitWarning;
+  try {
+    process.emitWarning = (() => {
+    });
+    DatabaseSync = createRequire(import.meta.url)("node:sqlite").DatabaseSync;
+  } catch {
+    throw new MigrateError("node:sqlite is not available in this runtime");
+  } finally {
+    process.emitWarning = origEmit;
+  }
+  const dbPath = opencodeDbPath();
+  if (!fs2.existsSync(dbPath)) {
+    throw new MigrateError(`OpenCode database not found: ${dbPath}`);
+  }
+  return new DatabaseSync(dbPath, readOnly ? { readOnly: true } : {});
+}
+var B62 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+function newId(prefix) {
+  const hex = randomBytes(6).toString("hex");
+  let tail = "";
+  for (let i = 0; i < 14; i++) tail += B62[randomInt(B62.length)];
+  return prefix + hex + tail;
+}
+function isoFromMs(ms) {
+  if (typeof ms !== "number" || !Number.isFinite(ms)) return void 0;
+  return new Date(ms).toISOString();
+}
+function msFromTs(ts, fallback) {
+  if (!ts) return fallback;
+  const n = Date.parse(ts);
+  return Number.isFinite(n) ? n : fallback;
+}
+function parse(ref) {
+  const id = ref.startsWith("opencode:") ? ref.slice("opencode:".length) : ref;
+  const db = openDb(true);
+  let row;
+  try {
+    row = db.prepare("select * from session_v2 where id = ?").get(id);
+    if (!row) throw new MigrateError(`OpenCode session not found: ${id}`);
+    const msgs = db.prepare("select * from session_message where session_id = ? order by seq").all(id);
+    return buildSession(row, msgs);
+  } finally {
+    try {
+      db.close();
+    } catch {
+    }
+  }
+}
+function buildSession(row, msgs) {
+  const events = [];
+  const cwd = str(row.directory);
+  let model;
+  let provider;
+  try {
+    const m = JSON.parse(row.model || "{}");
+    model = str(m.id);
+    provider = str(m.providerID);
+  } catch {
+  }
+  msgs.forEach((m, idx) => {
+    const prov = { recordIndex: idx, recordType: str(m.type), sourceId: str(m.id) };
+    const ts = isoFromMs(m.time_created);
+    const tsProp = ts ? { timestamp: ts } : {};
+    let data = {};
+    try {
+      data = JSON.parse(m.data || "{}");
+    } catch {
+      events.push({ kind: "opaque", ...tsProp, payload: { reason: "opencode_invalid_json" }, provenance: prov });
+      return;
+    }
+    if (m.type === "user") {
+      const text = str(data.text);
+      if (text) events.push({ kind: "message", role: "user", text, ...tsProp, payload: {}, provenance: prov });
+      const files = Array.isArray(data.files) ? data.files : [];
+      for (const f of files) {
+        const uri = f && typeof f.uri === "string" ? f.uri : void 0;
+        if (uri && uri.startsWith("data:image/")) {
+          events.push({ kind: "context", role: "user", ...tsProp, payload: { block_type: "image", image_url: uri }, provenance: prov });
+        } else {
+          events.push({ kind: "opaque", ...tsProp, payload: { reason: "opencode_user_file" }, provenance: prov });
+        }
+      }
+      const attachments = data.metadata && Array.isArray(data.metadata.attachments) ? data.metadata.attachments : [];
+      for (const a of attachments) {
+        const uri = a && typeof a.uri === "string" ? a.uri : void 0;
+        if (uri && uri.startsWith("data:image/")) {
+          events.push({ kind: "context", role: "user", ...tsProp, payload: { block_type: "image", image_url: uri }, provenance: prov });
+        } else if (a) {
+          events.push({ kind: "opaque", ...tsProp, payload: { reason: "opencode_attachment" }, provenance: prov });
+        }
+      }
+    } else if (m.type === "assistant") {
+      const content = Array.isArray(data.content) ? data.content : [];
+      content.forEach((b, bi) => {
+        const p = { ...prov, blockIndex: bi };
+        if (!b || typeof b !== "object") return;
+        if (b.type === "text") {
+          const text = str(b.text);
+          if (text) events.push({ kind: "message", role: "assistant", text, ...tsProp, payload: {}, provenance: p });
+        } else if (b.type === "reasoning") {
+          events.push({ kind: "thinking", role: "assistant", ...tsProp, payload: { source_block_type: "reasoning" }, provenance: p });
+        } else if (b.type === "tool") {
+          const state = b.state && typeof b.state === "object" ? b.state : {};
+          const toolId = str(b.id);
+          const ev = {
+            kind: "tool_call",
+            role: "assistant",
+            ...tsProp,
+            payload: {
+              input: state.input ?? {},
+              ...typeof data.model === "object" && data.model ? { message_id: String(data.time?.created ?? idx) } : {}
+            },
+            provenance: p
+          };
+          const name = str(b.name);
+          if (name) ev.toolName = name;
+          if (toolId) ev.toolCallId = toolId;
+          events.push(ev);
+          const blocks = Array.isArray(state.content) ? state.content : typeof state.content === "string" ? [{ type: "text", text: state.content }] : [];
+          const contentBlocks = [];
+          const texts = [];
+          for (const cb of blocks) {
+            if (!cb || typeof cb !== "object") continue;
+            if (cb.type === "text" && typeof cb.text === "string") {
+              contentBlocks.push({ type: "text", text: cb.text });
+              texts.push(cb.text);
+            } else if (cb.type === "file" && typeof cb.uri === "string" && cb.uri.startsWith("data:image/")) {
+              contentBlocks.push({ type: "image", image_url: cb.uri });
+            } else {
+              contentBlocks.push({ type: "opaque" });
+            }
+          }
+          const rev = {
+            kind: "tool_result",
+            role: "tool",
+            ...tsProp,
+            text: texts.join("\n"),
+            payload: {
+              is_error: state.status === "error",
+              content_blocks: contentBlocks.length ? contentBlocks : [{ type: "text", text: texts.join("\n") }]
+            },
+            provenance: p
+          };
+          if (toolId) rev.toolCallId = toolId;
+          events.push(rev);
+        }
+      });
+    } else if (m.type === "compaction") {
+      const text = str(data.text) || str(data.summary);
+      events.push({ kind: "compaction", role: "system", ...text ? { text } : {}, ...tsProp, payload: {}, provenance: prov });
+    } else if (m.type === "system") {
+      events.push({ kind: "opaque", ...tsProp, payload: { reason: "opencode_system" }, provenance: prov });
+    }
+  });
+  return {
+    sourceFormat: "opencode",
+    sourcePath: `opencode:${row.id}`,
+    sourceSha256: createHash("sha256").update(String(row.id)).digest("hex"),
+    sessionId: str(row.id),
+    cwd,
+    startedAt: isoFromMs(row.time_created),
+    cliVersion: str(row.version),
+    model,
+    title: str(row.title),
+    events,
+    rawRecordCount: msgs.length,
+    modelProvider: provider
+  };
+}
+function latestModel() {
+  try {
+    const db = openDb(true);
+    try {
+      const r = db.prepare("select model from session_v2 where model is not null order by time_updated desc limit 1").get();
+      if (r && r.model) {
+        const m = JSON.parse(r.model);
+        if (m && typeof m.id === "string" && typeof m.providerID === "string") return m;
+      }
+    } finally {
+      db.close();
+    }
+  } catch {
+  }
+  return { id: "glm-5.3-flash-free", providerID: "opencode", variant: "default" };
+}
+function bump(d, k, n = 1) {
+  d[k] = (d[k] ?? 0) + n;
+}
+function serialize(session, opts) {
+  const sessionId = opts.sessionId || newId("ses_");
+  const model = opts.model || latestModel();
+  const now = msFromTs(validRfc3339(opts.timestamp) || utcNow(), Date.now());
+  const fallbackTs = validRfc3339(session.startedAt) ? session.startedAt : new Date(now).toISOString();
+  const dropped = {};
+  const messages = [];
+  let curAssistant = null;
+  const toolBlocks = /* @__PURE__ */ new Map();
+  let lastToolBlock = null;
+  let firstUserText;
+  let lastUserMsg = null;
+  let createdMs = msFromTs(fallbackTs, now);
+  const flushAssistant = (completedMs) => {
+    if (!curAssistant) return;
+    curAssistant.time.completed = completedMs;
+    messages.push(curAssistant);
+    curAssistant = null;
+    lastToolBlock = null;
+  };
+  const ensureAssistant = (ms) => {
+    if (curAssistant) return curAssistant;
+    curAssistant = {
+      id: newId("msg_"),
+      time: { created: ms },
+      type: "assistant",
+      agent: "build",
+      model: { id: model.id, providerID: model.providerID, ...model.variant ? { variant: model.variant } : {} },
+      content: [],
+      finish: "stop",
+      cost: 0,
+      tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } }
+    };
+    return curAssistant;
+  };
+  for (const ev of session.events) {
+    const ts = validRfc3339(ev.timestamp);
+    if (ev.timestamp && !ts) bump(dropped, "timestamp:invalid");
+    const ms = ts ? Date.parse(ts) : now;
+    if (ev.kind === "message" && ev.text && ev.role === "user") {
+      flushAssistant(ms);
+      if (!firstUserText) firstUserText = ev.text;
+      if (ms < createdMs) createdMs = ms;
+      lastUserMsg = {
+        id: newId("msg_"),
+        metadata: {
+          displayText: ev.text,
+          comments: [],
+          attachments: [],
+          agent: "build",
+          model: { modelID: model.id, providerID: model.providerID }
+        },
+        time: { created: ms },
+        text: ev.text,
+        files: [],
+        agents: [],
+        type: "user"
+      };
+      messages.push(lastUserMsg);
+    } else if (ev.kind === "message" && ev.text && ev.role === "assistant") {
+      const a = ensureAssistant(ms);
+      a.content.push({ type: "text", text: ev.text });
+    } else if (ev.kind === "thinking") {
+      ensureAssistant(ms).content.push({ type: "reasoning", text: "" });
+    } else if (ev.kind === "tool_call") {
+      const a = ensureAssistant(ms);
+      const input = ev.payload.input ?? {};
+      const block = {
+        type: "tool",
+        id: ev.toolCallId || newId("call_"),
+        name: ev.toolName || "tool",
+        executed: false,
+        state: {
+          status: "completed",
+          input: typeof input === "object" && input ? input : { value: input },
+          content: [],
+          metadata: {}
+        },
+        time: { created: ms }
+      };
+      a.content.push(block);
+      if (ev.toolCallId) toolBlocks.set(ev.toolCallId, block);
+      lastToolBlock = block;
+    } else if (ev.kind === "tool_result") {
+      ensureAssistant(ms);
+      const block = ev.toolCallId && toolBlocks.get(ev.toolCallId) || lastToolBlock;
+      if (!block) {
+        bump(dropped, "tool_result:orphan");
+        continue;
+      }
+      const outBlocks = [];
+      const blocks = Array.isArray(ev.payload.content_blocks) ? ev.payload.content_blocks : [];
+      for (const b of blocks) {
+        if (!b || typeof b !== "object") continue;
+        if (b.type === "text" && typeof b.text === "string") outBlocks.push({ type: "text", text: b.text });
+        else if (b.type === "image" && typeof b.image_url === "string") outBlocks.push({ type: "file", uri: b.image_url });
+        else bump(dropped, `tool_result:${b.type || "block"}`);
+      }
+      block.state.content = outBlocks.length ? outBlocks : [{ type: "text", text: ev.text || "" }];
+      if (!outBlocks.length) block.state.content = [{ type: "text", text: ev.text || "" }];
+      block.state.status = ev.payload.is_error === true ? "error" : "completed";
+      block.time.completed = ms;
+      lastToolBlock = null;
+    } else if (ev.kind === "context" && ev.payload.block_type === "image" && ev.role === "user") {
+      const uri = ev.payload.image_url;
+      if (typeof uri === "string" && lastUserMsg && !curAssistant && lastUserMsg.files.length === 0) {
+        lastUserMsg.files.push({ type: "file", uri });
+      } else {
+        bump(dropped, "context:image");
+      }
+    } else if (ev.kind === "compaction") {
+      bump(dropped, "compaction");
+    } else if (ev.kind === "opaque") {
+      const reason = ev.payload.reason || ev.payload.source_block_type || "unknown";
+      bump(dropped, `opaque:${reason}`);
+    } else {
+      bump(dropped, ev.kind);
+    }
+  }
+  flushAssistant(now);
+  const doc = {
+    info: {
+      id: sessionId,
+      projectID: "0".repeat(32),
+      agent: "build",
+      model: { id: model.id, providerID: model.providerID, ...model.variant ? { variant: model.variant } : {} },
+      cost: 0,
+      tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+      outcome: "succeeded",
+      time: { created: createdMs, updated: now },
+      title: (session.title || firstUserText || "Imported session").replace(/\s+/g, " ").trim().slice(0, 80),
+      permissions: [],
+      location: { directory: opts.cwd }
+    },
+    messages
+  };
+  return { doc, sessionId, dropped: Object.fromEntries(Object.entries(dropped).sort()) };
+}
+function importSession(doc, cwd) {
+  const bin = findOpencodeBinary();
+  if (!bin) {
+    throw new MigrateError(
+      "OpenCode CLI not found. Install OpenCode or set OPENCODE_BIN, then retry."
+    );
+  }
+  const tmp = path2.join(os2.tmpdir(), `bridge-opencode-${doc.info.id}.json`);
+  fs2.writeFileSync(tmp, JSON.stringify(doc));
+  try {
+    const r = spawnSync(bin, ["session", "import", tmp, "--directory", cwd], {
+      encoding: "utf8",
+      timeout: 6e4
+    });
+    if (r.status !== 0) {
+      const msg = (r.stderr || r.stdout || "").trim().slice(0, 400);
+      throw new MigrateError(`OpenCode import failed: ${msg || `exit ${r.status}`}`);
+    }
+    return { sessionId: doc.info.id };
+  } finally {
+    fs2.rmSync(tmp, { force: true });
+  }
+}
+
+// src/discovery.ts
+import fs3 from "node:fs";
+import { createRequire as createRequire2 } from "node:module";
+import os3 from "node:os";
+import path3 from "node:path";
+import zlib from "node:zlib";
+function claudeHome() {
+  return process.env.CLAUDE_CONFIG_DIR || path3.join(os3.homedir(), ".claude");
+}
+function codexHome() {
+  return process.env.CODEX_HOME || path3.join(os3.homedir(), ".codex");
+}
+function safeReaddir(dir) {
+  try {
+    return fs3.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+}
+var BOILERPLATE_PREFIXES = [
+  "<environment_context",
+  "<app-context",
+  "<user_instructions",
+  "<command-name",
+  "<local-command",
+  "<system-reminder"
+];
+function isBoilerplate(text) {
+  const t = text.trimStart();
+  return BOILERPLATE_PREFIXES.some((p) => t.startsWith(p));
+}
+function contentToText(content) {
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    return content.map((b) => typeof b === "string" ? b : b && typeof b.text === "string" ? b.text : "").filter(Boolean).join("\n");
+  }
+  return "";
+}
+function feedLine(meta, line) {
+  const trimmed = line.trim();
+  if (!trimmed) return;
+  let value;
+  try {
+    value = JSON.parse(trimmed);
+  } catch {
+    return;
+  }
+  if (!value || typeof value !== "object") return;
+  if (typeof value.sessionId === "string" && !meta.sessionId) meta.sessionId = value.sessionId;
+  if (typeof value.cwd === "string" && !meta.cwd) meta.cwd = value.cwd;
+  const payload = value.payload && typeof value.payload === "object" ? value.payload : {};
+  if (value.type === "session_meta") {
+    const sid = payload.session_id || payload.id;
+    if (typeof sid === "string" && !meta.sessionId) meta.sessionId = sid;
+    if (typeof payload.cwd === "string" && !meta.cwd) meta.cwd = payload.cwd;
+  }
+  if (value.type === "custom-title" && typeof value.customTitle === "string") {
+    meta.title = value.customTitle;
+  }
+  if (value.type === "ai-title" && typeof value.aiTitle === "string") {
+    meta.title = meta.title || value.aiTitle;
+  }
+  if (value.type === "event_msg" && payload.type === "thread_name_updated") {
+    meta.title = payload.thread_name || payload.name || meta.title;
+  }
+  if (!meta.firstUser) {
+    let text = "";
+    if ((value.type === "user" || value.type === "assistant") && value.type === "user") {
+      text = contentToText(value.message?.content);
+    } else if (value.type === "event_msg" && payload.type === "user_message") {
+      text = typeof payload.message === "string" ? payload.message : "";
+    } else if (value.type === "event_msg" && payload.type === "item_completed" && payload.item?.type === "UserMessage") {
+      text = contentToText(payload.item.content);
+    } else if (value.type === "response_item" && payload.type === "message" && payload.role === "user") {
+      text = contentToText(payload.content);
+    }
+    if (text.trim() && !isBoilerplate(text)) meta.firstUser = text.trim();
+  }
+}
+function readWindow(file, start, length) {
+  const fd = fs3.openSync(file, "r");
+  try {
+    const buf = Buffer.alloc(length);
+    const n = fs3.readSync(fd, buf, 0, length, start);
+    return buf.subarray(0, n).toString("utf8");
+  } finally {
+    fs3.closeSync(fd);
+  }
+}
+function peekMeta(file) {
+  const meta = {};
+  let head = "";
+  let tail = "";
+  try {
+    if (file.endsWith(".jsonl.zst")) {
+      const text = zlib.zstdDecompressSync(fs3.readFileSync(file)).toString("utf8");
+      head = text;
+    } else {
+      const size = fs3.statSync(file).size;
+      const headLen = Math.min(size, 128 * 1024);
+      head = readWindow(file, 0, headLen);
+      if (file.includes(`${path3.sep}projects${path3.sep}`) && size > headLen) {
+        const tailLen = Math.min(size, 32 * 1024);
+        tail = readWindow(file, size - tailLen, tailLen);
+        const nl = tail.indexOf("\n");
+        if (nl >= 0) tail = tail.slice(nl + 1);
+      }
+    }
+  } catch {
+    return meta;
+  }
+  for (const line of head.split("\n")) feedLine(meta, line);
+  if (tail) for (const line of tail.split("\n")) feedLine(meta, line);
+  return meta;
+}
+function loadCodexTitles() {
+  const out = /* @__PURE__ */ new Map();
+  let DatabaseSync;
+  const origEmit = process.emitWarning;
+  try {
+    process.emitWarning = (() => {
+    });
+    DatabaseSync = createRequire2(import.meta.url)("node:sqlite").DatabaseSync;
+  } catch {
+    return out;
+  } finally {
+    process.emitWarning = origEmit;
+  }
+  const read = (dbPath, sql) => {
+    try {
+      const db = new DatabaseSync(dbPath, { readOnly: true });
+      try {
+        for (const row of db.prepare(sql).all()) {
+          if (row.id && typeof row.title === "string" && row.title) out.set(row.id, row.title);
+        }
+      } finally {
+        db.close();
+      }
+    } catch {
+    }
+  };
+  read(path3.join(codexHome(), "state_5.sqlite"), "select id, title from threads");
+  read(
+    path3.join(codexHome(), "sqlite", "codex.db"),
+    "select thread_id as id, display_title as title from local_thread_catalog where host_id = 'local'"
+  );
+  return out;
+}
+function shortTitle(text) {
+  const oneLine = text.replace(/\s+/g, " ").trim();
+  return oneLine.length > 60 ? oneLine.slice(0, 60) + "\u2026" : oneLine;
+}
+function listClaudeSessions() {
+  const projectsDir = path3.join(claudeHome(), "projects");
+  const out = [];
+  for (const project of safeReaddir(projectsDir)) {
+    if (!project.isDirectory()) continue;
+    const dir = path3.join(projectsDir, project.name);
+    for (const entry of safeReaddir(dir)) {
+      if (!entry.isFile() || !entry.name.endsWith(".jsonl")) continue;
+      const file = path3.join(dir, entry.name);
+      const st = fs3.statSync(file);
+      const meta = peekMeta(file);
+      out.push({
+        format: "claude",
+        path: file,
+        sessionId: meta.sessionId || entry.name.replace(/\.jsonl$/, ""),
+        size: st.size,
+        mtimeMs: st.mtimeMs,
+        cwd: meta.cwd,
+        title: meta.title || (meta.firstUser ? shortTitle(meta.firstUser) : void 0),
+        mtime: new Date(st.mtimeMs).toISOString()
+      });
+    }
+  }
+  return out;
+}
+function listCodexSessions() {
+  const sessionsDir = path3.join(codexHome(), "sessions");
+  const titles = loadCodexTitles();
+  const out = [];
+  const walk = (dir) => {
+    for (const entry of safeReaddir(dir)) {
+      const full = path3.join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (entry.isFile() && (entry.name.endsWith(".jsonl") || entry.name.endsWith(".jsonl.zst"))) {
+        const st = fs3.statSync(full);
+        const meta = peekMeta(full);
+        const fromName = entry.name.match(/-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl(\.zst)?$/i);
+        const sessionId = meta.sessionId || (fromName ? fromName[1] : entry.name.replace(/\.jsonl(\.zst)?$/, ""));
+        out.push({
+          format: "codex",
+          path: full,
+          sessionId,
+          size: st.size,
+          mtimeMs: st.mtimeMs,
+          cwd: meta.cwd,
+          // desktop title (what the Codex app sidebar shows) first, then rollout title / first user message
+          title: titles.get(sessionId) || meta.title || (meta.firstUser ? shortTitle(meta.firstUser) : void 0),
+          mtime: new Date(st.mtimeMs).toISOString()
+        });
+      }
+    }
+  };
+  walk(sessionsDir);
+  return out;
+}
+function listOpencodeSessions() {
+  const dbPath = opencodeDbPath();
+  if (!fs3.existsSync(dbPath)) return [];
+  let DatabaseSync;
+  const origEmit = process.emitWarning;
+  try {
+    process.emitWarning = (() => {
+    });
+    DatabaseSync = createRequire2(import.meta.url)("node:sqlite").DatabaseSync;
+  } catch {
+    return [];
+  } finally {
+    process.emitWarning = origEmit;
+  }
+  const out = [];
+  try {
+    const db = new DatabaseSync(dbPath, { readOnly: true });
+    try {
+      const rows = db.prepare(
+        `select s.id, s.title, s.directory, s.time_created, s.time_updated,
+            (select coalesce(sum(length(m.data)), 0) from session_message m where m.session_id = s.id) as bytes
+           from session_v2 s where s.parent_id is null
+           order by coalesce(s.time_updated, s.time_created) desc`
+      ).all();
+      for (const r of rows) {
+        const updated = Number(r.time_updated ?? r.time_created ?? 0);
+        out.push({
+          format: "opencode",
+          path: `opencode:${r.id}`,
+          sessionId: String(r.id),
+          size: Number(r.bytes ?? 0),
+          mtimeMs: updated,
+          cwd: r.directory || void 0,
+          title: r.title || void 0,
+          mtime: new Date(updated).toISOString()
+        });
+      }
+    } finally {
+      db.close();
+    }
+  } catch {
+  }
+  return out;
+}
+function discoverAll() {
+  return [...listClaudeSessions(), ...listCodexSessions(), ...listOpencodeSessions()].sort(
+    (a, b) => b.mtimeMs - a.mtimeMs
+  );
+}
+
+// src/migrate.ts
+import { randomUUID as randomUUID4 } from "node:crypto";
+import fs7 from "node:fs";
+import path9 from "node:path";
+
+// src/claude.ts
+import { randomUUID } from "node:crypto";
+import path5 from "node:path";
+
 // src/jsonl.ts
+import { createHash as createHash2, randomBytes as randomBytes2 } from "node:crypto";
+import fs4 from "node:fs";
+import path4 from "node:path";
+import zlib2 from "node:zlib";
 var MAX_RECORD_BYTES = 64 * 1024 * 1024;
 var MAX_TOTAL_BYTES = 256 * 1024 * 1024;
 var MAX_RECORDS = 1e5;
 function iterJsonl(file) {
   let stat;
   try {
-    stat = fs3.statSync(file);
+    stat = fs4.statSync(file);
   } catch (e) {
     throw new MigrateError(`cannot open session file ${file}: ${e.message}`);
   }
@@ -417,7 +874,7 @@ function iterJsonl(file) {
   }
   let text;
   try {
-    const raw = fs3.readFileSync(file);
+    const raw = fs4.readFileSync(file);
     const isZstd = raw.length >= 4 && raw[0] === 40 && raw[1] === 181 && raw[2] === 47 && raw[3] === 253;
     if (isZstd && typeof zlib2.zstdDecompressSync !== "function") {
       throw new MigrateError(
@@ -457,49 +914,49 @@ function iterJsonl(file) {
   return records;
 }
 function fileSha256(file) {
-  const hash = createHash("sha256");
-  hash.update(fs3.readFileSync(file));
+  const hash = createHash2("sha256");
+  hash.update(fs4.readFileSync(file));
   return hash.digest("hex");
 }
 function encodeJsonl(records) {
   return records.map((r) => JSON.stringify(r)).join("\n") + (records.length ? "\n" : "");
 }
 function mkdirPrivate(dir) {
-  fs3.mkdirSync(dir, { recursive: true, mode: 448 });
+  fs4.mkdirSync(dir, { recursive: true, mode: 448 });
 }
 function writeAtomicNoOverwrite(target, data) {
-  const dest = path3.resolve(target);
-  if (fs3.existsSync(dest)) {
+  const dest = path4.resolve(target);
+  if (fs4.existsSync(dest)) {
     throw new MigrateError(`refusing to overwrite existing target: ${dest}`);
   }
-  mkdirPrivate(path3.dirname(dest));
-  const tmp = path3.join(
-    path3.dirname(dest),
-    `.${path3.basename(dest)}.${randomBytes(6).toString("hex")}.tmp`
+  mkdirPrivate(path4.dirname(dest));
+  const tmp = path4.join(
+    path4.dirname(dest),
+    `.${path4.basename(dest)}.${randomBytes2(6).toString("hex")}.tmp`
   );
-  const fd = fs3.openSync(tmp, "wx", 384);
+  const fd = fs4.openSync(tmp, "wx", 384);
   try {
-    fs3.writeFileSync(fd, data);
-    fs3.fsyncSync(fd);
+    fs4.writeFileSync(fd, data);
+    fs4.fsyncSync(fd);
   } finally {
-    fs3.closeSync(fd);
+    fs4.closeSync(fd);
   }
   try {
-    fs3.linkSync(tmp, dest);
+    fs4.linkSync(tmp, dest);
   } catch (e) {
-    fs3.rmSync(tmp, { force: true });
+    fs4.rmSync(tmp, { force: true });
     if (e.code === "EEXIST") {
       throw new MigrateError(`refusing to overwrite existing target: ${dest}`);
     }
     throw new MigrateError(`cannot write target session ${dest}: ${e.message}`);
   }
-  fs3.rmSync(tmp, { force: true });
+  fs4.rmSync(tmp, { force: true });
   try {
-    const dfd = fs3.openSync(path3.dirname(dest), "r");
+    const dfd = fs4.openSync(path4.dirname(dest), "r");
     try {
-      fs3.fsyncSync(dfd);
+      fs4.fsyncSync(dfd);
     } finally {
-      fs3.closeSync(dfd);
+      fs4.closeSync(dfd);
     }
   } catch {
   }
@@ -508,7 +965,7 @@ function writeAtomicNoOverwrite(target, data) {
 // src/claude.ts
 var PINNED_CLAUDE_VERSION = "2.1.209";
 var TITLE_TYPES = { "custom-title": "customTitle", "ai-title": "aiTitle" };
-function bump(d, key, n = 1) {
+function bump2(d, key, n = 1) {
   d[key] = (d[key] ?? 0) + n;
 }
 function provenance(record, blockIndex) {
@@ -526,7 +983,7 @@ function opaqueEvent(record, reason) {
   if (ts) e.timestamp = ts;
   return e;
 }
-function parse(file) {
+function parse2(file) {
   const records = iterJsonl(file);
   const selectedRecords = activeConversationRecords(records);
   const selected = new Set(selectedRecords.map((r) => r.index));
@@ -645,10 +1102,10 @@ function parse(file) {
   }
   return {
     sourceFormat: "claude",
-    sourcePath: path4.resolve(file),
+    sourcePath: path5.resolve(file),
     sourceSha256: fileSha256(file),
     sessionId,
-    cwd: cwd ? path4.resolve(cwd) : void 0,
+    cwd: cwd ? path5.resolve(cwd) : void 0,
     startedAt,
     cliVersion,
     model,
@@ -658,7 +1115,7 @@ function parse(file) {
     modelProvider: "anthropic"
   };
 }
-function serialize(session, opts) {
+function serialize2(session, opts) {
   const { sessionId, cwd } = opts;
   const cliVersion = opts.cliVersion ?? PINNED_CLAUDE_VERSION;
   const fallbackTimestamp = validRfc3339(opts.timestamp) ?? validRfc3339(session.startedAt) ?? utcNow();
@@ -732,7 +1189,7 @@ function serialize(session, opts) {
     let targetRole = null;
     let block = null;
     if (event.kind === "message" && event.text && (event.role === "user" || event.role === "assistant")) {
-      if (event.payload.ui_only_projection === true) bump(dropped, "message:ui_only_projection");
+      if (event.payload.ui_only_projection === true) bump2(dropped, "message:ui_only_projection");
       targetRole = event.role;
       block = { type: "text", text: event.text };
     } else if (event.kind === "tool_call") {
@@ -741,20 +1198,20 @@ function serialize(session, opts) {
       if (!toolCallId) {
         toolCallId = `toolu_agentbridge_${randomUUID().replaceAll("-", "")}`;
         generatedToolIds.push(toolCallId);
-        bump(dropped, "tool_call:missing_id");
+        bump2(dropped, "tool_call:missing_id");
       }
       let toolName = event.toolName;
       if (!toolName) {
         toolName = "unknown_tool";
-        bump(dropped, "tool_call:missing_name");
+        bump2(dropped, "tool_call:missing_name");
       }
       let toolInput = event.payload.input ?? {};
       if (!isObj(toolInput)) {
         toolInput = { input: toolInput };
-        bump(dropped, "tool_call:non_object_input");
+        bump2(dropped, "tool_call:non_object_input");
       }
-      if (event.payload.namespace) bump(dropped, "tool_call:namespace");
-      if (seenToolCallIds.has(toolCallId)) bump(dropped, "tool_call:duplicate_id");
+      if (event.payload.namespace) bump2(dropped, "tool_call:namespace");
+      if (seenToolCallIds.has(toolCallId)) bump2(dropped, "tool_call:duplicate_id");
       seenToolCallIds.add(toolCallId);
       block = { type: "tool_use", id: toolCallId, name: toolName, input: toolInput };
     } else if (event.kind === "tool_result") {
@@ -763,16 +1220,16 @@ function serialize(session, opts) {
       let toolCallId = sourceToolCallId;
       if (!toolCallId) {
         toolCallId = generatedToolIds.shift() ?? `toolu_missing_${randomUUID().replaceAll("-", "")}`;
-        bump(dropped, "tool_result:missing_id");
+        bump2(dropped, "tool_result:missing_id");
       } else if (!seenToolCallIds.has(toolCallId)) {
-        bump(dropped, "tool_result:orphan_id");
+        bump2(dropped, "tool_result:orphan_id");
       }
       if (sourceToolCallId && seenToolResultIds.has(sourceToolCallId)) {
-        bump(dropped, "tool_result:duplicate_id");
+        bump2(dropped, "tool_result:duplicate_id");
       }
       if (sourceToolCallId) seenToolResultIds.add(sourceToolCallId);
       const [resultContent, omitted] = claudeToolResultContent(event);
-      for (const [k, v] of Object.entries(omitted)) bump(dropped, k, v);
+      for (const [k, v] of Object.entries(omitted)) bump2(dropped, k, v);
       block = {
         type: "tool_result",
         tool_use_id: toolCallId,
@@ -783,9 +1240,9 @@ function serialize(session, opts) {
       targetRole = "user";
       const source = claudeSourceFromImageUrl(event.payload.image_url);
       if (source) block = { type: "image", source };
-      else bump(dropped, "context:image");
+      else bump2(dropped, "context:image");
     } else {
-      bump(dropped, omissionKey(event));
+      bump2(dropped, omissionKey(event));
     }
     if (block === null || targetRole === null) continue;
     if (pendingRole !== null && (pendingRole !== targetRole || pendingSourceRecord !== event.provenance.recordIndex)) {
@@ -794,7 +1251,7 @@ function serialize(session, opts) {
     pendingRole = targetRole;
     pendingSourceRecord = event.provenance.recordIndex;
     const eventTimestamp = validRfc3339(event.timestamp);
-    if (event.timestamp && !eventTimestamp) bump(dropped, "timestamp:invalid");
+    if (event.timestamp && !eventTimestamp) bump2(dropped, "timestamp:invalid");
     pendingTimestamp = pendingTimestamp || eventTimestamp || null;
     pendingBlocks.push(block);
   }
@@ -807,7 +1264,7 @@ function serialize(session, opts) {
 function projectDirectoryName(cwd) {
   let resolved;
   try {
-    resolved = path4.resolve(cwd);
+    resolved = path5.resolve(cwd);
   } catch {
     resolved = cwd;
   }
@@ -1023,7 +1480,7 @@ function claudeToolResultContent(event) {
   const omitted = {};
   for (const portable of blocks) {
     if (!isObj(portable)) {
-      bump(omitted, "tool_result:block");
+      bump2(omitted, "tool_result:block");
       continue;
     }
     const blockType = portable.type;
@@ -1032,11 +1489,11 @@ function claudeToolResultContent(event) {
     } else if (blockType === "image") {
       const source = claudeSourceFromImageUrl(portable.image_url);
       if (source) result.push({ type: "image", source });
-      else bump(omitted, "tool_result:image");
+      else bump2(omitted, "tool_result:image");
     } else if (blockType === "tool_reference" && typeof portable.tool_name === "string") {
       result.push({ type: "tool_reference", tool_name: portable.tool_name });
     } else {
-      bump(omitted, `tool_result:${blockType || "block"}`);
+      bump2(omitted, `tool_result:${blockType || "block"}`);
     }
   }
   if (result.length === 0) return [event.text ?? "", omitted];
@@ -1075,13 +1532,13 @@ function sortRecord(d) {
 
 // src/codex.ts
 import { randomUUID as randomUUID2 } from "node:crypto";
-import path5 from "node:path";
+import path6 from "node:path";
 var PINNED_CODEX_VERSION = "0.178.0-alpha.5";
 var SUPPORTED_HISTORY_MODES = /* @__PURE__ */ new Set(["legacy", "paginated"]);
-function bump2(d, key, n = 1) {
+function bump3(d, key, n = 1) {
   d[key] = (d[key] ?? 0) + n;
 }
-function parse2(file) {
+function parse3(file) {
   const records = iterJsonl(file);
   const historyMode = detectHistoryMode(records);
   if (historyMode === "paginated") validatePaginatedRoot(records);
@@ -1252,7 +1709,7 @@ function parse2(file) {
   events.sort((a, b) => a.provenance.recordIndex - b.provenance.recordIndex);
   return {
     sourceFormat: "codex",
-    sourcePath: path5.resolve(file),
+    sourcePath: path6.resolve(file),
     sourceSha256: fileSha256(file),
     sessionId,
     cwd,
@@ -1479,11 +1936,11 @@ function serializePaginated(session, opts) {
   let lastTs = fallbackTimestamp;
   for (const event of session.events) {
     const eventTimestamp = validRfc3339(event.timestamp);
-    if (event.timestamp && !eventTimestamp) bump2(dropped, "timestamp:invalid");
+    if (event.timestamp && !eventTimestamp) bump3(dropped, "timestamp:invalid");
     const ts = eventTimestamp || fallbackTimestamp;
     lastTs = ts;
     if (event.kind === "message" && event.text && (event.role === "user" || event.role === "assistant")) {
-      if (event.payload.ui_only_projection === true) bump2(dropped, "message:ui_only_projection");
+      if (event.payload.ui_only_projection === true) bump3(dropped, "message:ui_only_projection");
       if (event.role === "user") {
         closeTurn(ts);
         const turn = ensureTurn(ts);
@@ -1528,16 +1985,16 @@ function serializePaginated(session, opts) {
       if (!callId) {
         callId = `call_agentbridge_${randomUUID2().replaceAll("-", "")}`;
         generatedToolIds.push(callId);
-        bump2(dropped, "tool_call:missing_id");
+        bump3(dropped, "tool_call:missing_id");
       }
       let toolName = event.toolName;
       if (!toolName) {
         toolName = "unknown_tool";
-        bump2(dropped, "tool_call:missing_name");
+        bump3(dropped, "tool_call:missing_name");
       }
       let args = event.payload.input ?? {};
       if (typeof args !== "string") args = JSON.stringify(args);
-      if (seenToolCallIds.has(callId)) bump2(dropped, "tool_call:duplicate_id");
+      if (seenToolCallIds.has(callId)) bump3(dropped, "tool_call:duplicate_id");
       seenToolCallIds.add(callId);
       push(ts, "response_item", {
         type: "function_call",
@@ -1545,29 +2002,29 @@ function serializePaginated(session, opts) {
         arguments: args,
         call_id: callId
       });
-      if (event.payload.namespace) bump2(dropped, "tool_call:namespace");
+      if (event.payload.namespace) bump3(dropped, "tool_call:namespace");
     } else if (event.kind === "tool_result") {
       ensureTurn(ts);
       const sourceCallId = event.toolCallId;
       let callId = sourceCallId;
       if (!callId) {
         callId = generatedToolIds.shift() ?? `call_missing_${randomUUID2().replaceAll("-", "")}`;
-        bump2(dropped, "tool_result:missing_id");
+        bump3(dropped, "tool_result:missing_id");
       } else if (!seenToolCallIds.has(callId)) {
-        bump2(dropped, "tool_result:orphan_id");
+        bump3(dropped, "tool_result:orphan_id");
       }
       if (sourceCallId && seenToolResultIds.has(sourceCallId)) {
-        bump2(dropped, "tool_result:duplicate_id");
+        bump3(dropped, "tool_result:duplicate_id");
       }
       if (sourceCallId) seenToolResultIds.add(sourceCallId);
       const [output, omitted] = codexToolResultOutput(event);
-      for (const [k, v] of Object.entries(omitted)) bump2(dropped, k, v);
+      for (const [k, v] of Object.entries(omitted)) bump3(dropped, k, v);
       push(ts, "response_item", {
         type: "function_call_output",
         call_id: callId,
         output
       });
-      if (event.payload.is_error === true) bump2(dropped, "tool_result:is_error");
+      if (event.payload.is_error === true) bump3(dropped, "tool_result:is_error");
     } else if (event.kind === "context" && event.payload.block_type === "image" && event.role === "user") {
       const imageUrl = str(event.payload.image_url);
       if (imageUrl) {
@@ -1589,23 +2046,23 @@ function serializePaginated(session, opts) {
           content: [{ type: "input_image", image_url: imageUrl }]
         });
       } else {
-        bump2(dropped, "context:image");
+        bump3(dropped, "context:image");
       }
     } else if (event.kind === "compaction") {
-      bump2(dropped, "compaction:paginated_unsupported");
+      bump3(dropped, "compaction:paginated_unsupported");
     } else {
-      bump2(dropped, omissionKey2(event));
+      bump3(dropped, omissionKey2(event));
     }
   }
   closeTurn(lastTs);
-  if (session.title) bump2(dropped, "session:title");
+  if (session.title) bump3(dropped, "session:title");
   return { bytes: encodeJsonl(records), dropped: sortRecord2(dropped) };
 }
 function rolloutRelativePath(sessionId, timestamp) {
   const date = parseDate(timestamp);
   const pad = (n) => String(n).padStart(2, "0");
   const filenameTimestamp = `${date.getUTCFullYear()}-${pad(date.getUTCMonth() + 1)}-${pad(date.getUTCDate())}T${pad(date.getUTCHours())}-${pad(date.getUTCMinutes())}-${pad(date.getUTCSeconds())}`;
-  return path5.join(
+  return path6.join(
     "sessions",
     String(date.getUTCFullYear()),
     pad(date.getUTCMonth() + 1),
@@ -1749,7 +2206,7 @@ function codexToolResultOutput(event) {
   const omitted = {};
   for (const portable of blocks) {
     if (!isObj(portable)) {
-      bump2(omitted, "tool_result:block");
+      bump3(omitted, "tool_result:block");
       continue;
     }
     const blockType = portable.type;
@@ -1758,7 +2215,7 @@ function codexToolResultOutput(event) {
     } else if (blockType === "image" && typeof portable.image_url === "string") {
       result.push({ type: "input_image", image_url: portable.image_url });
     } else {
-      bump2(omitted, `tool_result:${blockType || "block"}`);
+      bump3(omitted, `tool_result:${blockType || "block"}`);
     }
   }
   if (result.length === 0) return [event.text ?? "", omitted];
@@ -1807,24 +2264,24 @@ function sortRecord2(d) {
 
 // src/claudeDesktop.ts
 import { randomUUID as randomUUID3 } from "node:crypto";
-import fs4 from "node:fs";
-import os3 from "node:os";
-import path6 from "node:path";
+import fs5 from "node:fs";
+import os4 from "node:os";
+import path7 from "node:path";
 function userDataDirs() {
-  const home = os3.homedir();
+  const home = os4.homedir();
   const names = ["Claude-3p", "Claude"];
   if (process.platform === "darwin") {
-    return names.map((n) => path6.join(home, "Library", "Application Support", n));
+    return names.map((n) => path7.join(home, "Library", "Application Support", n));
   }
   if (process.platform === "win32") {
-    const appData = process.env.APPDATA || path6.join(home, "AppData", "Roaming");
-    return names.map((n) => path6.join(appData, n));
+    const appData = process.env.APPDATA || path7.join(home, "AppData", "Roaming");
+    return names.map((n) => path7.join(appData, n));
   }
-  return names.map((n) => path6.join(process.env.XDG_CONFIG_HOME || path6.join(home, ".config"), n));
+  return names.map((n) => path7.join(process.env.XDG_CONFIG_HOME || path7.join(home, ".config"), n));
 }
 function safeReaddir2(dir) {
   try {
-    return fs4.readdirSync(dir, { withFileTypes: true });
+    return fs5.readdirSync(dir, { withFileTypes: true });
   } catch {
     return [];
   }
@@ -1835,27 +2292,27 @@ function isLocalRecord(name) {
 function findRegistry() {
   let fallback;
   for (const userData of userDataDirs()) {
-    const root = path6.join(userData, "claude-code-sessions");
+    const root = path7.join(userData, "claude-code-sessions");
     for (const profile of safeReaddir2(root)) {
       if (!profile.isDirectory()) continue;
-      const profileDir = path6.join(root, profile.name);
+      const profileDir = path7.join(root, profile.name);
       for (const org of safeReaddir2(profileDir)) {
         if (!org.isDirectory()) continue;
-        const dir = path6.join(profileDir, org.name);
+        const dir = path7.join(profileDir, org.name);
         const records = safeReaddir2(dir).filter((e) => e.isFile() && isLocalRecord(e.name)).map((e) => {
-          const p = path6.join(dir, e.name);
-          return { path: p, mtimeMs: fs4.statSync(p).mtimeMs };
+          const p = path7.join(dir, e.name);
+          return { path: p, mtimeMs: fs5.statSync(p).mtimeMs };
         }).sort((a, b) => b.mtimeMs - a.mtimeMs);
         if (records.length > 0) {
           try {
-            const template = JSON.parse(fs4.readFileSync(records[0].path, "utf8"));
+            const template = JSON.parse(fs5.readFileSync(records[0].path, "utf8"));
             return { dir, template };
           } catch {
           }
         }
         if (!fallback) {
-          const originFile = path6.join(profileDir, `${org.name}.profile-origin.json`);
-          if (fs4.existsSync(originFile)) fallback = { dir };
+          const originFile = path7.join(profileDir, `${org.name}.profile-origin.json`);
+          if (fs5.existsSync(originFile)) fallback = { dir };
         }
       }
     }
@@ -1898,21 +2355,21 @@ function registerClaudeDesktopSession(rec) {
     title: rec.title,
     completedTurns: rec.completedTurns
   };
-  const file = path6.join(registry.dir, `${localId}.json`);
+  const file = path7.join(registry.dir, `${localId}.json`);
   writeAtomicNoOverwrite(file, JSON.stringify(record) + "\n");
   return { file, sessionId: localId };
 }
 
 // src/store.ts
-import fs5 from "node:fs";
-import os4 from "node:os";
-import path7 from "node:path";
+import fs6 from "node:fs";
+import os5 from "node:os";
+import path8 from "node:path";
 var AEX_VERSION = "0.1";
 function storeHome() {
-  return process.env.AGENTBRIDGE_HOME || path7.join(os4.homedir(), ".agentbridge");
+  return process.env.AGENTBRIDGE_HOME || path8.join(os5.homedir(), ".agentbridge");
 }
 function saveCanonical(id, session) {
-  const dir = path7.join(storeHome(), "sessions", id);
+  const dir = path8.join(storeHome(), "sessions", id);
   const manifest = {
     aex_version: AEX_VERSION,
     id,
@@ -1932,18 +2389,18 @@ function saveCanonical(id, session) {
     event_count: session.events.length,
     raw_record_count: session.rawRecordCount
   };
-  fs5.mkdirSync(dir, { recursive: true, mode: 448 });
-  writeAtomicNoOverwrite(path7.join(dir, "events.jsonl"), encodeJsonl(session.events));
-  writeAtomicNoOverwrite(path7.join(dir, "manifest.json"), JSON.stringify(manifest, null, 2) + "\n");
+  fs6.mkdirSync(dir, { recursive: true, mode: 448 });
+  writeAtomicNoOverwrite(path8.join(dir, "events.jsonl"), encodeJsonl(session.events));
+  writeAtomicNoOverwrite(path8.join(dir, "manifest.json"), JSON.stringify(manifest, null, 2) + "\n");
   return { dir, manifest };
 }
 
 // src/migrate.ts
 function detectFormatFromFile(file) {
-  const fd = fs6.openSync(file, "r");
+  const fd = fs7.openSync(file, "r");
   try {
     const buf = Buffer.alloc(16 * 1024);
-    const n = fs6.readSync(fd, buf, 0, buf.length, 0);
+    const n = fs7.readSync(fd, buf, 0, buf.length, 0);
     for (const line of buf.subarray(0, n).toString("utf8").split("\n")) {
       const trimmed = line.trim();
       if (!trimmed) continue;
@@ -1958,14 +2415,17 @@ function detectFormatFromFile(file) {
       }
     }
   } finally {
-    fs6.closeSync(fd);
+    fs7.closeSync(fd);
   }
-  if (file.includes(`${path8.sep}.codex${path8.sep}`) || file.includes("/.codex/")) return "codex";
+  if (file.includes(`${path9.sep}.codex${path9.sep}`) || file.includes("/.codex/")) return "codex";
   return "claude";
 }
 function resolveSource(arg) {
-  if (fs6.existsSync(arg) && fs6.statSync(arg).isFile()) {
-    return { format: detectFormatFromFile(arg), path: path8.resolve(arg) };
+  if (arg.startsWith("opencode:")) {
+    return { format: "opencode", path: arg };
+  }
+  if (fs7.existsSync(arg) && fs7.statSync(arg).isFile()) {
+    return { format: detectFormatFromFile(arg), path: path9.resolve(arg) };
   }
   const all = discoverAll();
   const exact = all.filter((s) => s.sessionId === arg);
@@ -1983,7 +2443,9 @@ ${lines}`);
   return { format: matches[0].format, path: matches[0].path };
 }
 function parseSource(source) {
-  return source.format === "claude" ? parse(source.path) : parse2(source.path);
+  if (source.format === "claude") return parse2(source.path);
+  if (source.format === "codex") return parse3(source.path);
+  return parse(source.path);
 }
 async function switchSession(arg, target, opts = {}) {
   const source = resolveSource(arg);
@@ -1993,26 +2455,27 @@ async function switchSession(arg, target, opts = {}) {
   const session = parseSource(source);
   const canonicalId = randomUUID4();
   const { dir: canonicalDir } = saveCanonical(canonicalId, session);
-  const cwd = opts.cwd ? path8.resolve(opts.cwd) : session.cwd || process.cwd();
+  const cwd = opts.cwd ? path9.resolve(opts.cwd) : session.cwd || process.cwd();
   const timestamp = (/* @__PURE__ */ new Date()).toISOString();
   let targetPath;
-  let bytes;
+  let bytes = "";
   let dropped;
   let resumeCommand;
   let pinnedTargetVersion;
+  let targetSessionId;
   if (target === "claude") {
     pinnedTargetVersion = PINNED_CLAUDE_VERSION;
-    const out = serialize(session, { sessionId: canonicalId, cwd, timestamp });
+    const out = serialize2(session, { sessionId: canonicalId, cwd, timestamp });
     bytes = out.bytes;
     dropped = out.dropped;
-    targetPath = path8.join(
+    targetPath = path9.join(
       claudeHome(),
       "projects",
       projectDirectoryName(cwd),
       `${canonicalId}.jsonl`
     );
     resumeCommand = `claude --resume ${canonicalId}`;
-  } else {
+  } else if (target === "codex") {
     pinnedTargetVersion = PINNED_CODEX_VERSION;
     const out = serializePaginated(session, {
       sessionId: canonicalId,
@@ -2022,10 +2485,20 @@ async function switchSession(arg, target, opts = {}) {
     });
     bytes = out.bytes;
     dropped = out.dropped;
-    targetPath = path8.join(codexHome(), rolloutRelativePath(canonicalId, timestamp));
+    targetPath = path9.join(codexHome(), rolloutRelativePath(canonicalId, timestamp));
     resumeCommand = `codex resume ${canonicalId}`;
+  } else {
+    const oc = serialize(session, { cwd, timestamp });
+    const imported = importSession(oc.doc, cwd);
+    pinnedTargetVersion = "opencode v2";
+    targetSessionId = imported.sessionId;
+    targetPath = opencodeDbPath();
+    dropped = oc.dropped;
+    resumeCommand = `opencode --session ${targetSessionId}`;
   }
-  writeAtomicNoOverwrite(targetPath, bytes);
+  if (target !== "opencode") {
+    writeAtomicNoOverwrite(targetPath, bytes);
+  }
   let codexIndexed;
   let claudeDesktopRecord;
   let claudeLocalSessionId;
@@ -2065,6 +2538,7 @@ async function switchSession(arg, target, opts = {}) {
     dropped,
     sourceCliVersion: session.cliVersion,
     pinnedTargetVersion,
+    ...targetSessionId ? { targetSessionId } : {},
     ...codexIndexed ? { codexIndexed } : {},
     ...claudeDesktopRecord ? { claudeDesktopRecord } : {},
     ...claudeLocalSessionId ? { claudeLocalSessionId } : {}
@@ -2074,10 +2548,10 @@ async function switchSession(arg, target, opts = {}) {
 // src/cli.ts
 function hasBinary(name) {
   const exts = process.platform === "win32" ? (process.env.PATHEXT ?? ".EXE;.CMD;.BAT").split(";") : [""];
-  for (const dir of (process.env.PATH ?? "").split(path9.delimiter)) {
+  for (const dir of (process.env.PATH ?? "").split(path10.delimiter)) {
     for (const ext of exts) {
       try {
-        fs7.accessSync(path9.join(dir, name + ext), fs7.constants.X_OK);
+        fs8.accessSync(path10.join(dir, name + ext), fs8.constants.X_OK);
         return true;
       } catch {
       }
@@ -2089,7 +2563,7 @@ var HELP = `bridge \u2014 move sessions between Claude Code and Codex
 
 Usage:
   bridge list [--json]
-  bridge switch <session-id | id-prefix | path> --to <claude|codex> [--cwd <dir>] [--json]
+  bridge switch <session-id | id-prefix | path> --to <claude|codex|opencode> [--cwd <dir>] [--json]
   bridge --help
 
 How it works:
@@ -2143,8 +2617,8 @@ async function main() {
     const arg = positionals[1];
     if (!arg) throw new MigrateError("switch needs a session id, id prefix, or file path");
     const target = values.to;
-    if (target !== "claude" && target !== "codex") {
-      throw new MigrateError("--to must be claude or codex");
+    if (target !== "claude" && target !== "codex" && target !== "opencode") {
+      throw new MigrateError("--to must be claude, codex or opencode");
     }
     const result = await switchSession(arg, target, { cwd: values.cwd });
     if (values.json) {
@@ -2177,12 +2651,16 @@ async function main() {
     }
     console.log(`
 Continue in ${result.target}:`);
-    const resumeBin = result.target === "codex" ? findCodexBinary() : hasBinary("claude") ? "claude" : void 0;
+    const resumeBin = result.target === "codex" ? findCodexBinary() : result.target === "opencode" ? findOpencodeBinary() : hasBinary("claude") ? "claude" : void 0;
     if (resumeBin) {
-      const bin = resumeBin === "codex" || resumeBin === "claude" ? resumeBin : JSON.stringify(resumeBin);
-      console.log(`  cd ${JSON.stringify(result.cwd)} && ${bin} ${result.resumeCommand.split(" ").slice(1).join(" ")}`);
+      const bin = resumeBin === "codex" || resumeBin === "claude" || resumeBin === "opencode" ? resumeBin : JSON.stringify(resumeBin);
+      const args = result.resumeCommand.split(" ").slice(1).join(" ");
+      console.log(`  cd ${JSON.stringify(result.cwd)} && ${bin} ${args}`);
       if (result.target === "codex" && !hasBinary("codex")) {
         console.log(`  (using the codex CLI bundled with the Codex app)`);
+      }
+      if (result.target === "opencode" && !hasBinary("opencode")) {
+        console.log(`  (using the opencode CLI bundled with the OpenCode app)`);
       }
     } else if (result.target === "codex") {
       console.log(`  Restart the Codex app; the session should appear in the sidebar (${result.canonicalId}).`);

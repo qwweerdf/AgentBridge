@@ -2,7 +2,7 @@
 // Ported from https://github.com/xhluca/session-migrate (MIT, Copyright (c) xhluca),
 // src/session_migrate/model.py.
 
-export type AgentFormat = "claude" | "codex";
+export type AgentFormat = "claude" | "codex" | "opencode";
 export type EventKind =
   | "message"
   | "tool_call"

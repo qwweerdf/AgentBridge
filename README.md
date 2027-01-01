@@ -1,6 +1,6 @@
 # bridge (AgentBridge CLI)
 
-Move AI coding agent sessions between Claude Code and Codex through a canonical AEX master copy.
+Move AI coding agent sessions between Claude Code, Codex and OpenCode through a canonical AEX master copy.
 
 
 ## Install (no Node.js needed - the installer downloads Node 22 if missing)

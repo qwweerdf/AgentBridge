@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import zlib from "node:zlib";
 import type { AgentFormat } from "./model.ts";
+import { opencodeDbPath } from "./opencode.ts";
 
 export interface DiscoveredSession {
   format: AgentFormat;
@@ -258,6 +259,55 @@ export function listCodexSessions(): DiscoveredSession[] {
   return out;
 }
 
+export function listOpencodeSessions(): DiscoveredSession[] {
+  const dbPath = opencodeDbPath();
+  if (!fs.existsSync(dbPath)) return [];
+  let DatabaseSync: any;
+  const origEmit = process.emitWarning;
+  try {
+    process.emitWarning = (() => {}) as typeof process.emitWarning;
+    DatabaseSync = createRequire(import.meta.url)("node:sqlite").DatabaseSync;
+  } catch {
+    return [];
+  } finally {
+    process.emitWarning = origEmit;
+  }
+  const out: DiscoveredSession[] = [];
+  try {
+    const db = new DatabaseSync(dbPath, { readOnly: true });
+    try {
+      const rows = db
+        .prepare(
+          `select s.id, s.title, s.directory, s.time_created, s.time_updated,
+            (select coalesce(sum(length(m.data)), 0) from session_message m where m.session_id = s.id) as bytes
+           from session_v2 s where s.parent_id is null
+           order by coalesce(s.time_updated, s.time_created) desc`,
+        )
+        .all();
+      for (const r of rows) {
+        const updated = Number(r.time_updated ?? r.time_created ?? 0);
+        out.push({
+          format: "opencode",
+          path: `opencode:${r.id}`,
+          sessionId: String(r.id),
+          size: Number(r.bytes ?? 0),
+          mtimeMs: updated,
+          cwd: r.directory || undefined,
+          title: r.title || undefined,
+          mtime: new Date(updated).toISOString(),
+        });
+      }
+    } finally {
+      db.close();
+    }
+  } catch {
+    // db locked / schema differs: skip opencode
+  }
+  return out;
+}
+
 export function discoverAll(): DiscoveredSession[] {
-  return [...listClaudeSessions(), ...listCodexSessions()].sort((a, b) => b.mtimeMs - a.mtimeMs);
+  return [...listClaudeSessions(), ...listCodexSessions(), ...listOpencodeSessions()].sort(
+    (a, b) => b.mtimeMs - a.mtimeMs,
+  );
 }

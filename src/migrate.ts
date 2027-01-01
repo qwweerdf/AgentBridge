@@ -5,6 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import * as claude from "./claude.ts";
 import * as codex from "./codex.ts";
+import * as opencode from "./opencode.ts";
 import { findCodexBinary, reindexCodexThreads } from "./codexIndex.ts";
 import { registerClaudeDesktopSession } from "./claudeDesktop.ts";
 import { claudeHome, codexHome, discoverAll } from "./discovery.ts";
@@ -43,6 +44,9 @@ function detectFormatFromFile(file: string): AgentFormat {
 }
 
 export function resolveSource(arg: string): SourceRef {
+  if (arg.startsWith("opencode:")) {
+    return { format: "opencode", path: arg };
+  }
   if (fs.existsSync(arg) && fs.statSync(arg).isFile()) {
     return { format: detectFormatFromFile(arg), path: path.resolve(arg) };
   }
@@ -64,7 +68,9 @@ export function resolveSource(arg: string): SourceRef {
 }
 
 export function parseSource(source: SourceRef): Session {
-  return source.format === "claude" ? claude.parse(source.path) : codex.parse(source.path);
+  if (source.format === "claude") return claude.parse(source.path);
+  if (source.format === "codex") return codex.parse(source.path);
+  return opencode.parse(source.path);
 }
 
 export interface SwitchResult {
@@ -80,6 +86,8 @@ export interface SwitchResult {
   dropped: Record<string, number>;
   sourceCliVersion?: string;
   pinnedTargetVersion: string;
+  /** Id of the new session in the target store (equals canonicalId except for OpenCode). */
+  targetSessionId?: string;
   /** Codex target only: whether the new rollout was indexed for the desktop app. */
   codexIndexed?: "indexed" | "no-codex-binary" | "index-failed";
   /** Claude target only: registry file written for the Claude desktop app, if any. */
@@ -105,10 +113,11 @@ export async function switchSession(
   const timestamp = new Date().toISOString();
 
   let targetPath: string;
-  let bytes: string;
+  let bytes = "";
   let dropped: Record<string, number>;
   let resumeCommand: string;
   let pinnedTargetVersion: string;
+  let targetSessionId: string | undefined;
 
   if (target === "claude") {
     pinnedTargetVersion = claude.PINNED_CLAUDE_VERSION;
@@ -122,7 +131,7 @@ export async function switchSession(
       `${canonicalId}.jsonl`,
     );
     resumeCommand = `claude --resume ${canonicalId}`;
-  } else {
+  } else if (target === "codex") {
     pinnedTargetVersion = codex.PINNED_CODEX_VERSION;
     const out = codex.serializePaginated(session, {
       sessionId: canonicalId,
@@ -134,8 +143,19 @@ export async function switchSession(
     dropped = out.dropped;
     targetPath = path.join(codexHome(), codex.rolloutRelativePath(canonicalId, timestamp));
     resumeCommand = `codex resume ${canonicalId}`;
+  } else {
+    // OpenCode: serialize to its export JSON and import via its own CLI
+    const oc = opencode.serialize(session, { cwd, timestamp });
+    const imported = opencode.importSession(oc.doc, cwd);
+    pinnedTargetVersion = "opencode v2";
+    targetSessionId = imported.sessionId;
+    targetPath = opencode.opencodeDbPath();
+    dropped = oc.dropped;
+    resumeCommand = `opencode --session ${targetSessionId}`;
   }
-  writeAtomicNoOverwrite(targetPath, bytes);
+  if (target !== "opencode") {
+    writeAtomicNoOverwrite(targetPath, bytes);
+  }
 
   let codexIndexed: SwitchResult["codexIndexed"];
   let claudeDesktopRecord: string | undefined;
@@ -180,6 +200,7 @@ export async function switchSession(
     dropped,
     sourceCliVersion: session.cliVersion,
     pinnedTargetVersion,
+    ...(targetSessionId ? { targetSessionId } : {}),
     ...(codexIndexed ? { codexIndexed } : {}),
     ...(claudeDesktopRecord ? { claudeDesktopRecord } : {}),
     ...(claudeLocalSessionId ? { claudeLocalSessionId } : {}),
